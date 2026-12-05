@@ -1,0 +1,11 @@
+try:
+    instalado_agora = ponte.garante_codex()
+    if instalado_agora:
+        escreve(
+            "O Codex não estava instalado e foi "
+            "instalado com sucesso."
+        )
+except ponte.ErroCodex as erro:
+    escreve(str(erro))
+    return 1
+
