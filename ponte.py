@@ -38,11 +38,27 @@ INSTALACAO = "Instale o Codex com: npm install -g @openai/codex. Depois faça lo
 class ErroCodex(Exception):
     """Erro com mensagem já pronta para ser lida em voz. `detalhe` guarda a saída completa, para o log."""
     detalhe = ""
+MESES = {m: i + 1 for i, m in enumerate("jan feb mar apr may jun jul aug sep oct nov dec".split())}
+NOMES_MESES = "janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro".split()
+def data_em_portugues(texto: str) -> str:
+    # "Dec 30th, 2026 4:21 PM" -> "30 de dezembro de 2026, às 16 horas e 21 minutos"; sem esse formato, devolve o texto como veio
+    achou = re.search(r"([A-Za-z]{3})[a-z]*\.? (\d{1,2})(?:st|nd|rd|th)?,? (\d{4}),? (\d{1,2}):(\d{2}) ?([AaPp][Mm])", texto)
+    if not achou or achou.group(1).lower() not in MESES:
+        return texto
+    mes, dia, ano, hora, minuto, periodo = achou.groups()
+    hora = int(hora) % 12 + (12 if periodo.lower() == "pm" else 0)
+    quando = "%d de %s de %s, às %d hora%s" % (int(dia), NOMES_MESES[MESES[mes.lower()] - 1], ano, hora, "" if hora == 1 else "s")
+    return quando + (" e %d minutos" % int(minuto) if int(minuto) else "")
 def explica_conhecido(erro: str, retomando: bool) -> str:
     # devolve "" quando o erro não é um dos conhecidos
     if re.search(r"\bnode\b.{0,40}(reconhecido|not recognized|cannot find)", erro, re.I | re.S):
         return ("O Codex precisa do Node.js, mas este programa não o encontrou. "
                 "Feche o CodexVox e abra de novo. Se continuar, reinstale o Node.js e reinicie o computador.")
+    if re.search(r"usage limit|rate limit|limit reached|quota", erro, re.I):
+        quando = re.search(r"try again (?:at|in|after) ([^.\"}]{3,60})", erro, re.I)
+        return ("O limite de uso do Codex da sua conta acabou. "
+                + ("O Codex informa para tentar de novo em " + data_em_portugues(quando.group(1).strip()) + ". " if quando else "Aguarde e tente mais tarde. ")
+                + "Um plano pago do ChatGPT tem limite maior.")
     if re.search(r"not logged in|not authenticated|unauthorized|\b401\b|codex login|sign in|log in", erro, re.I):
         return "O Codex não está conectado a uma conta. Digite barra configurar para conectar, ou, no prompt de comando: codex login."
     if retomando and re.search(r"no rollout found|thread/resume", erro, re.I):

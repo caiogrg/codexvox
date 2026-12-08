@@ -32,8 +32,10 @@ Comandos:
 `/editor` abre a resposta pelo Edivox,
 `/sobre` fala os créditos, Enter vazio ou Esc encerra.
 
+Notas:
 - O Codex é um agente de código: a resposta pode levar dezenas de segundos. O
 tempo máximo é de 5 minutos.
+- Quando o limite de uso do Codex acaba, o programa explica em português e fala quando volta.
 
 ## Como funciona: para desenvolvedores
 
