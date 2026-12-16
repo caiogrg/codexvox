@@ -1,0 +1,327 @@
+"""CodexVox: conversa por voz com o Codex dentro do DOSVOX (dvcs + sv)."""
+from __future__ import annotations
+import os
+import subprocess
+import sys
+import time
+import traceback
+import webbrowser
+import ponte
+try:
+    import sv
+    erro_sv = ""
+except ImportError as erro:
+    sv, erro_sv = None, str(erro)  # sem o sv, cai para o console comum (útil para testar)
+
+# --- textos ---
+CREDITOS = (
+    "CodexVox. Primeira versão, em ScriptVox: Jonas Macedo. "
+    "Pedido: Antonio Muniz. "
+    "Versão em Python com dvcs e sv: Caio Gustavo Rodrigues Grizosto."
+)
+INICIO = "Digite sua pergunta e Enter. Enter sem texto abre o menu."
+AJUDA = (
+    "Digite sua pergunta e Enter. "
+    "Enter sem texto ou uma seta abre o menu. "
+    "Esc encerra. "
+    "Comandos com barra: "
+    "barra nova começa outra conversa, "
+    "barra configurar conecta o Codex a uma conta pelo navegador, "
+    "barra desconectar sai da conta, "
+    "barra editor abre a última resposta no Edivox, "
+    "barra sobre mostra os créditos, "
+    "barra sair encerra."
+)
+TAMANHO_PERGUNTA = 500
+ITENS_MENU = [("Fazer uma pergunta", ""), ("Nova conversa", "/nova"), ("Conectar a conta", "/configurar"),
+              ("Desconectar a conta", "/desconectar"),
+              ("Abrir a última resposta no Edivox", "/editor"), ("Ajuda", "/ajuda"),
+              ("Sobre e créditos", "/sobre"), ("Sair", "/sair")]
+
+# --- diagnóstico (a janela do dvcs pode esconder erros; tudo vai para codexvox.log) ---
+def registra(texto: str) -> None:
+    pasta = ponte.pasta_estado()
+    pasta.mkdir(parents=True, exist_ok=True)
+    with open(pasta / "codexvox.log", "a", encoding="utf-8") as arquivo:
+        arquivo.write(texto + "\n")
+
+# --- voz (únicos pontos que tocam o sv; ajuste aqui se a assinatura for outra) ---
+def escreve(texto: str) -> None:
+    sv.escreve(texto) if sv else print(texto)
+def inicia() -> None:
+    if sv:
+        sv.inicia()
+def le(aviso: str, tecla: bool = False) -> str:
+    escreve(aviso)  # o primeiro parâmetro de sv.le é `mudo`: passar o aviso ali deixaria a leitura sem voz
+    if tecla:  # uma tecla só, sem Enter; devolve em minúsculas
+        lida = sv.le(tecla=True) if sv else input()[:1]
+        texto = (lida.decode("latin-1") if isinstance(lida, bytes) else str(lida or "")).lower()
+    else:
+        texto = (sv.le() if sv else input()) or ""
+    return "" if "\x1b" in texto else texto  # Esc é o padrão do DOSVOX para sair
+def escreve_linhas(linhas: list[str]) -> None:
+    for linha in linhas:
+        escreve(linha)
+def soletra(texto: str) -> None:
+    sv.soletra(texto) if sv else print(" ".join(texto))
+def tecla() -> str:
+    # tecla pendente em minúsculas ("esc" para o Esc); "" se nenhuma
+    if not (sv and sv.teclado()):
+        return ""
+    lida = sv.le(tecla=True)
+    lida = lida.decode("latin-1") if isinstance(lida, bytes) else str(lida)
+    return "esc" if lida == "\x1b" else lida.lower()
+def configuraDosvox():
+    """Registra o programa no Dosvox.ini, só na versão compilada e se a Rede20 estiver livre: a interpretada (de teste) não mexe na instalação."""
+    if not sv: return
+    if not getattr(sys, 'frozen', False): return
+    caminho = os.path.abspath(sys.argv[0])
+    # Rede20: o Dosvox oficial vai só até a Rede15 (da rede21 em diante são menus de outros programas)
+    atual = str(sv.sintAmbiente("PROGREDE", "Rede20") or "")
+    meu_caminho_mudou = ",-codex," in atual and not atual.startswith(f"k,{caminho},")  # a pasta do programa foi movida
+    if not atual or meu_caminho_mudou:
+        sv.escreve("Configurando o CodexVox para abrir nos programas de rede do Dosvox. Aguarde.")
+        sv.sintGravaAmbiente("PROGREDE", "Rede20", f"k,{caminho},-codex, Inteligência artificial para o Dosvox")
+        escreve("Pronto. Se quiser, pode abrir o CodexVox pela Opção R de rede, e K pro Codexvox, no Dosvox.")
+
+# --- navegador ---
+def abre_endereco(url: str) -> None:
+    try:
+        webbrowser.open(url)
+    except Exception as erro:
+        registra("não consegui abrir o navegador: " + str(erro))
+# --- pergunta ---
+def mesma_tecla(lida, nome: str) -> bool:
+    constante = getattr(sv, nome, None)
+    if isinstance(lida, str) and isinstance(constante, bytes):
+        lida = lida.encode("latin-1", "replace")
+    return constante is not None and lida == constante
+def nome_tecla(lida) -> str:
+    # "enter", "esc", "seta" (cima, baixo, esquerda ou direita) ou "outra"
+    if not sv:
+        return "enter"
+    for nome, constante in (("enter", "ENTER"), ("esc", "ESC"), ("seta", "CIMA"), ("seta", "BAIXO"),
+                            ("seta", "ESQUERDA"), ("seta", "DIREITA")):
+        if mesma_tecla(lida, constante):
+            return nome
+    return "outra"
+def le_pergunta(aviso: str) -> tuple[str, str]:
+    # texto digitado e a tecla que terminou a leitura (sv.le com edita=True devolve as duas)
+    escreve(aviso)
+    if not sv:
+        return input() or "", "enter"
+    texto, lida = sv.le(edita=True, tamanho=TAMANHO_PERGUNTA)
+    nome = nome_tecla(lida)
+    if nome == "outra":  # fica no log para sabermos o valor real das teclas que o sv devolve
+        registra("tecla que terminou a leitura: %r" % (lida,))
+    return texto or "", nome
+
+# --- menu ---
+def escolhe_item() -> str:
+    # abre o menu e devolve o comando do item escolhido; "" se o usuário só voltou (Esc ou "Fazer uma pergunta")
+    nomes = [nome for nome, _ in ITENS_MENU]
+    if not sv:
+        escreve_linhas(["%d. %s" % (i + 1, n) for i, n in enumerate(nomes)])
+        escolha = input("Número: ").strip()
+        return ITENS_MENU[int(escolha) - 1][1] if escolha.isdigit() and 0 < int(escolha) <= len(nomes) else ""
+    try:
+        sv.tela(limpa=True)
+        tecla, item = sv.Menu(1, 1, nomes).executa()
+        sv.tela(limpa=True)
+    except (ImportError, AttributeError) as erro:  # o menu.py não está junto do programa
+        registra("menu: " + str(erro))
+        escreve("O menu não está disponível. Use os comandos com barra.")
+        return ""
+    return "" if nome_tecla(tecla) == "esc" else dict(ITENS_MENU)[item]
+
+# --- conversa ---
+def abre_editor(codex) -> None:
+    arquivo = codex.pasta / "resposta.txt"
+    edivox = r"C:\Winvox\edivox.exe"
+    if not arquivo.exists():
+        escreve("Ainda não há resposta para abrir.")
+    elif os.path.exists(edivox):
+        subprocess.Popen([edivox, str(arquivo)])
+    elif hasattr(os, "startfile"):
+        os.startfile(str(arquivo))
+    else:
+        escreve("A resposta está em " + str(arquivo))
+
+def avisa_login(url: str, codigo: str, por_codigo: bool) -> None:
+    if not por_codigo:
+        escreve("O Codex vai abrir o navegador. Entre na sua conta e aceite o acesso. "
+                "Tecle A se o navegador não abrir, ou Esc para cancelar.")
+        return
+    escreve("Vou abrir o navegador. Entre na sua conta e digite o código que vou soletrar. "
+            "Este modo só funciona se o login por código estiver ativado nas configurações de segurança do ChatGPT.")
+    abre_endereco(url)
+    soletra(codigo)
+    escreve("Tecle C para ouvir o código de novo, A para abrir o navegador de novo, ou Esc para cancelar.")
+
+# --- login ---
+def configurar(codex, por_codigo: bool = False) -> None:
+    if codex.logado():
+        escreve("O Codex já está conectado a uma conta.")
+        return
+    try:
+        login = codex.inicia_login(por_codigo)
+        url, codigo = login.instrucoes()
+    except ponte.ErroCodex as erro:
+        registra("login: " + str(erro) + "\n" + erro.detalhe)
+        escreve(str(erro) + " Se continuar, no prompt de comando digite: codex login.")
+        return
+    avisa_login(url, codigo, por_codigo)
+    while not login.terminou():
+        apertada = tecla()
+        if apertada == "esc":
+            login.cancela()
+            escreve("Login cancelado.")
+            return
+        if apertada == "c" and codigo:
+            soletra(codigo)
+        if apertada == "a":
+            login.recolhe()
+            url = ponte.acha_instrucoes(login.linhas)[0]
+            if url:
+                abre_endereco(url)
+            else:
+                escreve("Ainda não tenho o endereço.")
+        time.sleep(0.3)
+    registra("login: " + "\n".join(l for l in login.bruto().splitlines()
+                                   if not (ponte.CODIGO_LOGIN.match(l) or ponte.URL_LOGIN.search(l))))
+    escreve("Pronto. O Codex está conectado." if codex.logado()
+            else "O login não foi concluído. Digite barra configurar para tentar de novo.")
+
+# --- logout ---
+def desconectar(codex) -> None:
+    if not codex.logado():
+        escreve("O Codex não está conectado a nenhuma conta.")
+        return
+    if le("Desconectar a conta do Codex? Tecle S para sim ou N para não.", tecla=True).strip().lower() not in ("s", "sim"):
+        escreve("Cancelado. A conta continua conectada.")
+        return
+    try:
+        codex.desconecta()
+    except ponte.ErroCodex as erro:
+        registra("logout: " + str(erro))
+        escreve(str(erro))
+        return
+    escreve("Conta desconectada. Para conectar de novo, use Conectar a conta, ou digite barra configurar.")
+
+# --- comandos ---
+def comando(texto: str, codex) -> None:
+    if texto == "/nova":
+        codex.nova()
+        escreve("Conversa nova.")
+    elif texto.split()[0] in ("/configurar", "/desconectar"):
+        try:
+            if texto.startswith("/desconectar"):
+                desconectar(codex)
+            else:
+                configurar(codex, "codigo" in texto or "código" in texto)
+        except Exception as erro:  # a janela do dvcs não pode fechar sem explicar
+            registra(traceback.format_exc())
+            escreve("Erro inesperado: " + str(erro))
+    elif texto == "/editor":
+        abre_editor(codex)
+    elif texto == "/sobre":
+        escreve(CREDITOS)
+    else:
+        escreve(AJUDA)
+
+# --- pergunta ---
+def responde(texto: str, codex) -> None:
+    escreve("Consultando o Codex. Aguarde.")
+    try:
+        bruta = codex.pergunta(texto)
+    except ponte.ErroCodex as erro:
+        escreve(str(erro))
+        return
+    except Exception as erro:  # a janela do dvcs não pode fechar sem explicar
+        escreve("Erro inesperado: " + str(erro))
+        return
+    ponte.salva_resposta(bruta, codex.pasta)
+    escreve_linhas(ponte.limpa_fala(bruta))
+
+# --- instalação do Codex ---
+def espera_instalacao():
+    # chamada pela ponte durante a instalação: Esc cancela; fala o tamanho, cada 10% e, se ficar calado, lembra
+    estado = {"chamadas": 0, "ultimo": 0, "tamanho": False, "marco": 0}
+    def fala(texto: str) -> None:
+        estado["ultimo"] = estado["chamadas"]
+        escreve(texto)
+    def progresso(feito: int = 0, total: int = 0) -> bool:
+        estado["chamadas"] += 1
+        if tecla() == "esc":
+            return True
+        if total and not estado["tamanho"]:
+            estado["tamanho"] = True
+            fala("O Codex tem %d megabytes. Vou avisar o andamento. Esc cancela." % (total >> 20))
+        elif total and feito * 10 // total > estado["marco"]:
+            estado["marco"] = feito * 10 // total
+            fala("%d por cento." % (estado["marco"] * 10))
+        elif estado["chamadas"] - estado["ultimo"] >= 20:
+            fala("Ainda instalando. Esc cancela.")
+        return False
+    return progresso
+
+def instala_codex_se_necessario() -> int:
+    """Devolve 0 se o Codex está pronto para uso; 1 se o usuário recusou ou a instalação falhou."""
+    if not ponte.precisa_instalar_codex():
+        return 0
+    escreve("O Codex não está instalado.")
+    if le("Deseja instalá-lo agora? Digite S para sim ou N para não, e Enter.", tecla=True).strip().lower() not in ("s", "sim"):
+        escreve("O Codex é necessário para utilizar este programa.")
+        return 1
+    escreve("Preparando a instalação do Codex. Aguarde. Esc cancela.")
+    try:
+        ponte.instala_codex(espera_instalacao())
+    except ponte.ErroCodex as erro:
+        registra("instalação: " + str(erro))
+        escreve(str(erro))
+        return 1
+    escreve("Instalação concluída. Se ainda não conectou sua conta, digite barra configurar.")
+    return 0
+
+# --- programa ---
+def principal(argv: list[str]) -> int:
+    inicia(); configuraDosvox()
+    if "--demo" not in argv and instala_codex_se_necessario():
+        return 1
+    try:
+        codex = ponte.Demonstracao() if "--demo" in argv else ponte.Codex()
+    except ponte.ErroCodex as erro:
+        escreve(str(erro))
+        return 1
+    escreve(INICIO)
+    if sv: sv.janela("CodexVox")
+    while True:
+        texto, tecla = le_pergunta("Pergunte ao Codex.")
+        texto = texto.strip()
+        if tecla == "esc" or texto.lower() == "/sair":
+            break
+        if not texto:  # Enter, seta ou qualquer outra tecla que termine a leitura sem texto abre o menu
+            escolhido = escolhe_item()
+            if escolhido == "/sair":
+                break
+            if escolhido:
+                comando(escolhido, codex)
+            continue
+        if tecla != "enter":
+            continue
+        if texto.startswith("/"):
+            comando(texto.lower(), codex)
+        else:
+            responde(texto, codex)
+    escreve("Até logo.")
+    return 0
+
+if __name__ == "__main__":
+    registra("início. sv carregado: %s. erro ao carregar o sv: %s" % (sv is not None, erro_sv or "nenhum"))
+    try:
+        codigo = principal(sys.argv[1:])
+    except Exception:
+        registra(traceback.format_exc())
+        raise
+    registra("fim, código %d" % codigo)
+    sys.exit(codigo)

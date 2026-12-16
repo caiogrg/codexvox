@@ -8,6 +8,7 @@ import queue
 import re
 import shutil
 import subprocess
+import textwrap
 import threading
 import time
 import urllib.request
@@ -26,6 +27,7 @@ ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 URL_LOGIN = re.compile(r"https://(?:[\w-]+\.)*openai\.com/\S*")
 CODIGO_LOGIN = re.compile(r"^\s*([A-Z0-9]{3,6}-[A-Z0-9]{3,6})\s*$")
 MAX_CARACTERES = 24000
+LARGURA_EDITOR = 76  # colunas do texto no Edivox (a tela tem 80)
 ID_VALIDO = re.compile(r"^[0-9a-fA-F-]{30,40}$")
 ORIENTACAO = (
     "Você responde a uma pessoa cega que ouve a resposta num sintetizador de voz. "
@@ -349,10 +351,45 @@ def limpa_fala(texto: str) -> list[str]:
     if len(texto) > MAX_CARACTERES:
         texto = texto[:MAX_CARACTERES].rsplit(" ", 1)[0] + "\nA resposta foi encurtada."
     return [l.strip() for l in texto.split("\n") if l.strip()]
+# --- texto para o Edivox ---
+ITEM = re.compile(r"^(\s*)([-*•]|\d{1,3}[.)])\s+(.*)$")
+def limpa_marcas(linha: str) -> str:
+    # tira o markdown que só atrapalha na leitura; os endereços ficam, ao lado do texto do link
+    linha = re.sub(r"!?\[([^\]]*)\]\(\s*(https?://[^)\s]*)\s*\)", lambda m: (m.group(1) + " (" + m.group(2) + ")") if m.group(1) else m.group(2), linha)
+    linha = re.sub(r"\*\*|__|`", "", linha)
+    return re.sub(r"(?<![\w*])\*(\S(?:[^*]*\S)?)\*(?![\w*])", r"\1", linha)
+def quebra(texto: str, largura: int, primeira: str = "", demais: str = "") -> list[str]:
+    # nunca parte uma palavra comprida (endereço) no meio
+    return textwrap.wrap(texto, largura, initial_indent=primeira, subsequent_indent=demais,
+                         break_long_words=False, break_on_hyphens=False) or [primeira.rstrip()]
+
+def formata_para_editor(texto: str, largura: int = LARGURA_EDITOR) -> str:
+    """Deixa a resposta pronta para navegar linha a linha no Edivox: parágrafos em linhas curtas, itens de lista
+    com recuo, títulos e blocos de código separados por linha em branco. Código e tabelas não são quebrados."""
+    saida, codigo = [], False
+    for linha in texto.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if linha.strip().startswith("```"):
+            codigo = not codigo
+            saida.append("")
+        elif codigo or linha.lstrip().startswith("|"):
+            saida.append(linha.rstrip())  # tal como veio
+        elif not linha.strip():
+            saida.append("")
+        elif re.match(r"^\s{0,3}#{1,6}\s", linha):
+            saida += ["", *quebra(limpa_marcas(re.sub(r"^\s*#{1,6}\s*", "", linha)), largura), ""]
+        elif ITEM.match(linha):
+            recuo, marca, resto = ITEM.match(linha).groups()
+            marca = "-" if marca in "*•" else marca
+            saida += quebra(limpa_marcas(resto), largura, recuo + marca + " ", recuo + " " * (len(marca) + 1))
+        else:
+            saida += quebra(limpa_marcas(linha.strip()), largura)
+    texto_final = re.sub(r"\n{3,}", "\n\n", "\n".join(saida)).strip()
+    return texto_final
 def salva_resposta(texto: str, pasta: Path) -> Path:
-    # cópia completa (com links) em ANSI, para abrir no Edivox
+    # cópia completa (com links) em ANSI, já formatada para abrir no Edivox
     arquivo = Path(pasta) / "resposta.txt"
-    arquivo.write_text(texto.strip().replace("\n", "\r\n") + "\r\n", encoding="cp1252", errors="replace")
+    conteudo = formata_para_editor(texto).replace("\n", "\r\n") + "\r\n"
+    arquivo.write_bytes(conteudo.encode("cp1252", errors="replace"))
     return arquivo
 
 # --- login (codex login --device-auth) ---
@@ -457,6 +494,13 @@ class Codex:
         return executa(self.comando + ["login", "status"], "", self.trabalho, 30)[0] == 0
     def inicia_login(self, por_codigo: bool = False) -> Login:
         return Login(self.comando, self.trabalho, por_codigo)
+    def desconecta(self) -> None:
+        # `codex logout` apaga o login guardado; a conversa também é da conta, então recomeça
+        codigo, bruto, erro = executa(self.comando + ["logout"], "", self.trabalho, 30)
+        if self.logado():
+            detalhe = (bruto + " " + erro).strip()[:200] or "sem detalhes"
+            raise ErroCodex("Não consegui desconectar a conta. Código %d. %s" % (codigo, detalhe))
+        self.nova()
 
     # --- pergunta ---
     def pergunta(self, texto: str) -> str:
@@ -492,6 +536,8 @@ class Demonstracao:
         self.numero = 0
     def logado(self) -> bool:
         return True
+    def desconecta(self) -> None:
+        pass
     def pergunta(self, texto: str) -> str:
         self.numero += 1
         return ("**Modo demonstração**, pergunta número %d. Você escreveu: `%s`.\n\n"

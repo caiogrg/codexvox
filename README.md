@@ -1,4 +1,4 @@
-﻿# CodexVox (Python, dvcs + sv)
+# CodexVox (Python, dvcs + sv)
 
 Conversa por voz com o Codex dentro do DOSVOX. Você digita a pergunta, o
 DOSVOX fala a resposta.
@@ -9,10 +9,11 @@ tudo.
 
 ## Instalação (para usuários)
 
-1. Baixe o [codexvox.zip]
-(https://github.com/caiogrg/codexvox/releases/latest/download/codexvox.zip)
+1. Baixe o
+[codexvox.zip](https://github.com/caiogrg/codexvox/releases/latest/download/codexvox.zip)
 (sempre a versão mais recente; as anteriores estão em
-[Releases](../../releases)), descompactando em qualquer pasta.
+[Releases](../../releases)), extraia numa pasta e deixe o `CodexVox.exe` junto
+com a DLL do dvcs.
 
 2. Abra o `CodexVox.exe` pelo DOSVOX. Se o Codex não estiver instalado, o
 programa pergunta se deve baixá-lo (tecle S, sem precisar de Enter). O download é grande, de
@@ -25,19 +26,7 @@ conta do ChatGPT e aceita o acesso. Depois é só perguntar.
 É preciso uma conta do ChatGPT. Cada pergunta é enviada ao serviço do Codex
 (OpenAI).
 
-Comandos:
-`/nova` (outra conversa),
-`/configurar` (conecta o Codex a uma conta pelo navegador;
-`/configurar codigo` usa o login por código),
-`/editor` abre a resposta pelo Edivox,
-`/sobre` fala os créditos, Enter vazio ou Esc encerra.
-
-Notas:
-- O Codex é um agente de código: a resposta pode levar dezenas de segundos. O
-tempo máximo é de 5 minutos.
-- Quando o limite de uso do Codex acaba, o programa explica em português e fala quando volta.
-
-## Como funciona: para desenvolvedores
+## Como funciona
 
 1. `codexvox.py` pergunta pelo `sv` e chama a ponte.
 
@@ -48,14 +37,28 @@ retomam.
 3. A resposta é limpa para voz (sem markdown, sem endereços longos) e lida
 pelo DOSVOX.
 
-4. A resposta completa, com links, fica em `resposta.txt` (ANSI). O comando
-`/editor` abre esse arquivo no Edivox, onde dá para navegar linha a linha.
+4. A resposta completa, com links, fica em `resposta.txt` (ANSI), já formatada
+para o Edivox: parágrafos em linhas de até 76 colunas, listas com recuo, títulos
+e blocos de código separados por linha em branco, sem os símbolos de markdown
+(os endereços ficam ao lado do texto do link). O comando `/editor` abre esse
+arquivo no Edivox, onde dá para navegar linha a linha.
+
+Menu: com Enter sem texto, ou com uma seta, abre o menu (Fazer uma pergunta,
+Nova conversa, Conectar a conta, Desconectar a conta, Abrir a última resposta no
+Edivox, Ajuda, Sobre e créditos, Sair). Setas navegam, a primeira letra do item busca, Enter escolhe
+e Esc volta para a pergunta.
+
+Comandos com barra, que continuam valendo: `/nova` (outra conversa),
+`/configurar` (conecta o Codex a uma conta pelo navegador; `/configurar codigo`
+usa o login por código), `/desconectar` (sai da conta, depois de confirmar com S),
+`/editor` abre a resposta pelo Edivox, `/sobre` fala os
+créditos, `/sair` ou Esc encerra.
 
 
 ## Testar sem o Codex
 
     python codexvox.py --demo # interface com respostas de mentira
-    python -m unittest discover -s tests -v # 77 testes, com um "Codex falso" e
+    python -m unittest discover -s tests -v # 114 testes, com um "Codex falso" e
 um "sv" de mentira
 
 Sem o módulo `sv` o programa usa o console comum, então roda em qualquer
@@ -102,7 +105,7 @@ programa. O erro e o motivo ficam em `%APPDATA%\CodexVox\codexvox.log`.
 
     pyinstaller --name CodexVox codexvox.py
 
-Copie a DLL do dvcs para a pasta do executável, como nos outros programas. O
+Copie a DLL do dvcs para a pasta do executável, como nos outros programas. O menu usa `sv.Menu`, do módulo `menu.py`: ele precisa estar junto do `sv.py` (se faltar, o programa avisa e segue só com os comandos com barra). O
 executável foi testado do início ao fim (instalação do Codex,
 `/configurar`, pergunta e contexto).
 
@@ -123,6 +126,8 @@ tocam o `sv`. Atenção: o primeiro parâmetro de `sv.le` é `mudo`, então a
 leitura deve ser chamada sem argumentos (o aviso é falado antes, com
 `escreve`).
 
+- O Codex é um agente de código: a resposta pode levar dezenas de segundos. O
+tempo máximo é de 5 minutos.
 
 ## Licença
 
