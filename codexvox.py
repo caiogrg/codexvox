@@ -75,9 +75,11 @@ def configuraDosvox():
     """Registra o programa no Dosvox.ini, só na versão compilada e se a Rede20 estiver livre: a interpretada (de teste) não mexe na instalação."""
     if not sv: return
     if not getattr(sys, 'frozen', False): return
-    caminho = os.path.abspath(sys.argv[0])
+    caminho = os.path.abspath(sys.executable)  # o .exe de verdade; sys.argv[0] é relativo à pasta de onde o DOSVOX o chamou
     # Rede20: o Dosvox oficial vai só até a Rede15 (da rede21 em diante são menus de outros programas)
-    if not sv.sintAmbiente("PROGREDE", "Rede20"):
+    atual = str(sv.sintAmbiente("PROGREDE", "Rede20") or "")
+    meu_caminho_mudou = ",-codex," in atual and not atual.startswith(f"k,{caminho},")  # a pasta do programa foi movida
+    if not atual or meu_caminho_mudou:
         sv.escreve("Configurando o CodexVox para abrir nos programas de rede do Dosvox. Aguarde.")
         sv.sintGravaAmbiente("PROGREDE", "Rede20", f"k,{caminho},-codex, Inteligência artificial para o Dosvox")
         escreve("Pronto. Se quiser, pode abrir o CodexVox pela Opção R de rede, e K pro Codexvox, no Dosvox.")
