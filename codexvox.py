@@ -71,11 +71,25 @@ def tecla() -> str:
     lida = sv.le(tecla=True)
     lida = lida.decode("latin-1") if isinstance(lida, bytes) else str(lida)
     return "esc" if lida == "\x1b" else lida.lower()
+def caminho_curto(caminho: str) -> str:
+    # no Windows, o nome 8.3 não tem espaços e é mais curto; se o disco não o tiver, devolve o caminho como está
+    try:
+        import ctypes
+        saida = ctypes.create_unicode_buffer(32768)
+        return saida.value if ctypes.windll.kernel32.GetShortPathNameW(caminho, saida, len(saida)) else caminho
+    except Exception:
+        return caminho
 def configuraDosvox():
     """Registra o programa no Dosvox.ini, só na versão compilada e se a Rede20 estiver livre: a interpretada (de teste) não mexe na instalação."""
     if not sv: return
     if not getattr(sys, 'frozen', False): return
     caminho = os.path.abspath(sys.executable)  # o .exe de verdade; sys.argv[0] é relativo à pasta de onde o DOSVOX o chamou
+    if " " in caminho or len(caminho) > 60:  # o Dosvox não põe aspas no comando: espaço quebra o caminho
+        caminho = caminho_curto(caminho)
+    if " " in caminho or "," in caminho:  # a linha do ini separa os campos por vírgula
+        escreve("O CodexVox não foi registrado nos programas de rede do Dosvox, porque o caminho da pasta tem espaços ou vírgulas. "
+                "Mova a pasta para C:\\Winvox\\CodexVox e abra o programa de novo.")
+        return
     # Rede20: o Dosvox oficial vai só até a Rede15 (da rede21 em diante são menus de outros programas)
     atual = str(sv.sintAmbiente("PROGREDE", "Rede20") or "")
     meu_caminho_mudou = ",-codex," in atual and not atual.startswith(f"k,{caminho},")  # a pasta do programa foi movida

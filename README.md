@@ -23,6 +23,15 @@ centenas de megabytes, e Esc cancela. Não precisa de Node.js.
 conta do ChatGPT e aceita o acesso. Depois é só perguntar.
 
 
+Na primeira vez que o executável abre, ele se registra no menu de programas de
+rede do DOSVOX (Dosvox.ini, Rede20): depois é só abrir o DOSVOX, tecla R de rede
+e tecla K para o CodexVox. Se você mudar a pasta do programa de lugar, ele
+atualiza o registro na próxima vez que abrir. Rodando o `.py` (sem compilar), o
+programa não mexe no Dosvox.ini.
+O DOSVOX não põe aspas no comando: se o caminho da pasta tiver espaços (ou
+vírgulas), o programa tenta o nome curto do Windows e, se não houver, avisa e
+não registra. O mais simples é deixá-lo em `C:\Winvox\CodexVox`.
+
 É preciso uma conta do ChatGPT. Cada pergunta é enviada ao serviço do Codex
 (OpenAI).
 
@@ -58,7 +67,7 @@ créditos, `/sair` ou Esc encerra.
 ## Testar sem o Codex
 
     python codexvox.py --demo # interface com respostas de mentira
-    python -m unittest discover -s tests -v # 114 testes, com um "Codex falso" e
+    python -m unittest discover -s tests -v # 126 testes, com um "Codex falso" e
 um "sv" de mentira
 
 Sem o módulo `sv` o programa usa o console comum, então roda em qualquer
