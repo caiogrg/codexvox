@@ -2,6 +2,7 @@ build/
 dist/
 tests/
 __pycache__/
+sons/
 *.spec
 *.txt
 *.log
