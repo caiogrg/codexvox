@@ -1,4 +1,4 @@
-﻿"""CodexVox: conversa por voz com o Codex dentro do DOSVOX (dvcs + sv)."""
+"""CodexVox: conversa por voz com o Codex dentro do DOSVOX (dvcs + sv)."""
 from __future__ import annotations
 import os
 import subprocess
@@ -59,6 +59,10 @@ def le(aviso: str, tecla: bool = False) -> str:
     else:
         texto = (sv.le() if sv else input()) or ""
     return "" if "\x1b" in texto else texto  # Esc é o padrão do DOSVOX para sair
+def espera_tecla() -> None:
+    # a janela fecha assim que o programa termina: sem isso o usuário não ouve o motivo
+    escreve("Tecle qualquer tecla para sair.")
+    sv.le(tecla=True) if sv else input()
 def escreve_linhas(linhas: list[str]) -> None:
     for linha in linhas:
         escreve(linha)
@@ -283,7 +287,7 @@ def instala_codex_se_necessario() -> int:
     """Devolve 0 se o Codex está pronto para uso; 1 se o usuário recusou ou a instalação falhou."""
     if not ponte.precisa_instalar_codex():
         return 0
-    escreve("O Codex não está instalado.")
+    escreve("O Codex não foi encontrado ou não está funcionando.")
     if le("Deseja instalá-lo agora? Digite S para sim ou N para não, e Enter.", tecla=True).strip().lower() not in ("s", "sim"):
         escreve("O Codex é necessário para utilizar este programa.")
         return 1
@@ -294,6 +298,10 @@ def instala_codex_se_necessario() -> int:
         registra("instalação: " + str(erro))
         escreve(str(erro))
         return 1
+    except Exception as erro:  # nada pode fechar a janela sem explicar
+        registra("instalação: " + traceback.format_exc())
+        escreve("Erro inesperado na instalação: " + str(erro))
+        return 1
     escreve("Instalação concluída. Se ainda não conectou sua conta, digite barra configurar.")
     return 0
 
@@ -301,11 +309,13 @@ def instala_codex_se_necessario() -> int:
 def principal(argv: list[str]) -> int:
     inicia(); configuraDosvox()
     if "--demo" not in argv and instala_codex_se_necessario():
+        espera_tecla()
         return 1
     try:
         codex = ponte.Demonstracao() if "--demo" in argv else ponte.Codex()
     except ponte.ErroCodex as erro:
         escreve(str(erro))
+        espera_tecla()
         return 1
     escreve(INICIO)
     if sv: sv.janela("CodexVox")
@@ -334,8 +344,10 @@ if __name__ == "__main__":
     registra("início. sv carregado: %s. erro ao carregar o sv: %s" % (sv is not None, erro_sv or "nenhum"))
     try:
         codigo = principal(sys.argv[1:])
-    except Exception:
+    except Exception as erro:
         registra(traceback.format_exc())
+        escreve("Erro inesperado: %s. Os detalhes estão no arquivo codexvox.log, na pasta CodexVox do AppData." % erro)
+        espera_tecla()
         raise
     registra("fim, código %d" % codigo)
     sys.exit(codigo)

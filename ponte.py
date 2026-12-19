@@ -2,6 +2,7 @@
 from __future__ import annotations
 import json
 import hashlib
+import http.client
 import os
 import platform
 import queue
@@ -95,12 +96,20 @@ def procura(nome: str) -> str:
     return shutil.which(nome, path=ambiente(pastas_node())["PATH"]) or ""
 def tem_node() -> bool:
     return bool(procura("node") and procura("npm"))
+def versao_do_codex(comando: list[str]) -> str:
+    # o que o programa responde a --version; "" se não executa (ex.: codex.cmd do npm sem Node, que o Windows deixa para trás)
+    pasta_estado().mkdir(parents=True, exist_ok=True)
+    try:
+        codigo, saida, erro = executa(comando + ["--version"], "", pasta_estado(), 20)
+    except ErroCodex:
+        return ""
+    return (saida + " " + erro).strip() if codigo == 0 else ""
 def precisa_instalar_codex() -> bool:
     try:
-        achar_codex()
-        return False
+        comando = achar_codex()
     except ErroCodex:
         return True
+    return VERIFICA and "codex" not in versao_do_codex(comando).lower()
 
 def instala_com_npm(progresso=None, intervalo: float = 1.0) -> None:
     """Instala o Codex CLI usando o npm.
@@ -240,6 +249,8 @@ def baixa_codex(progresso=None, intervalo: float = 1.0) -> None:
         extrai_exe(baixado, pronto)
         confere_exe(pronto)
         os.replace(pronto, proprio())
+    except (OSError, zipfile.BadZipFile, http.client.HTTPException) as erro:  # disco, antivírus, zip ou rede
+        raise ErroCodex("Não consegui instalar o Codex. " + str(erro)[:200]) from erro
     finally:
         for temporario in (baixado, pronto):
             temporario.unlink(missing_ok=True)
@@ -362,7 +373,6 @@ def quebra(texto: str, largura: int, primeira: str = "", demais: str = "") -> li
     # nunca parte uma palavra comprida (endereço) no meio
     return textwrap.wrap(texto, largura, initial_indent=primeira, subsequent_indent=demais,
                          break_long_words=False, break_on_hyphens=False) or [primeira.rstrip()]
-
 def formata_para_editor(texto: str, largura: int = LARGURA_EDITOR) -> str:
     """Deixa a resposta pronta para navegar linha a linha no Edivox: parágrafos em linhas curtas, itens de lista
     com recuo, títulos e blocos de código separados por linha em branco. Código e tabelas não são quebrados."""
@@ -388,8 +398,7 @@ def formata_para_editor(texto: str, largura: int = LARGURA_EDITOR) -> str:
 def salva_resposta(texto: str, pasta: Path) -> Path:
     # cópia completa (com links) em ANSI, já formatada para abrir no Edivox
     arquivo = Path(pasta) / "resposta.txt"
-    conteudo = formata_para_editor(texto).replace("\n", "\r\n") + "\r\n"
-    arquivo.write_bytes(conteudo.encode("cp1252", errors="replace"))
+    arquivo.write_text(formata_para_editor(texto).replace("\n", "\r\n") + "\r\n", encoding="cp1252", errors="replace")
     return arquivo
 
 # --- login (codex login --device-auth) ---
