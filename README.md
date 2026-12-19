@@ -73,7 +73,7 @@ Comandos com barra, que continuam valendo: `/nova` (outra conversa),
 ## Testar sem o Codex
 
     python codexvox.py --demo # interface com respostas de mentira
-    python -m unittest discover -s tests -v # 136 testes, com um "Codex
+    python -m unittest discover -s tests -v # 154 testes, com um "Codex
     falso" e um "sv" de mentira
 
 Sem o módulo `sv` o programa usa o console comum, então roda em qualquer
@@ -112,6 +112,17 @@ mas esse modo só funciona se o "login com código de dispositivo" estiver
 ativado nas configurações de segurança do ChatGPT; sem isso a página recusa
 com um aviso em vermelho.
 
+- **A instalação falha com "HTTP Error 403: rate limit exceeded" no log:** o
+GitHub limita a 60 por hora os pedidos da sua internet à lista de versões, e
+em rede compartilhada (escola, operadora) outras pessoas gastam esse limite. O
+programa agora baixa pelo link direto quando isso acontece. Em versões
+anteriores, bastava tentar de novo uma hora depois.
+
+- **Não sei qual versão estou usando:** digite `/sobre`. A primeira frase diz a
+versão, e ela também fica na primeira linha de cada execução do
+`codexvox.log`. Se você abre o programa pelo menu de rede do Dosvox, confira
+se ele aponta para a pasta da versão nova.
+
 - **O programa pede para instalar o Codex de novo, ou fecha sem explicar:** a
 mensagem de erro agora é falada, e o programa espera uma tecla antes de
 fechar. O motivo também fica em `%APPDATA%\CodexVox\codexvox.log`. Se você
@@ -133,10 +144,38 @@ programa. O erro e o motivo ficam em `%APPDATA%\CodexVox\codexvox.log`.
     pyinstaller --name CodexVox codexvox.py
 
 Copie a DLL do dvcs para a pasta do executável, como nos outros programas. O
-menu usa `sv.Menu`, do módulo `menu.py`: ele precisa estar junto do `sv.py`
-(se faltar, o programa avisa e segue só com os comandos com barra). O
+menu usa `sv.Menu`, do módulo `menu.py`, e os sons usam o `som.py`: ambos
+precisam estar junto do `sv.py`
+(sem o `menu.py`, o programa avisa e segue só com os comandos com barra). O
 executável foi testado do início ao fim (instalação do Codex, `/configurar`,
-pergunta e contexto).
+pergunta e contexto). A pasta `sons` não vai dentro do executável: copie-a ao
+lado dele.
+
+## Sons e falas gravadas
+
+O programa toca um som ao abrir (`abertura`) e outro ao fechar (`fim`). Além
+disso, as falas que nunca mudam, como "Pergunte ao Codex." e "Consultando o
+Codex. Aguarde.", podem ser gravadas com a voz do Dosvox, em vez de passarem
+pelo sintetizador a cada uso. O texto continua aparecendo na tela.
+
+Os arquivos ficam na pasta `sons`, ao lado do `CodexVox.exe` (na versão do
+código-fonte, ao lado do `codexvox.py`), em WAV ou MP3, e o nome não leva a
+extensão no código. Nenhum é obrigatório: o que faltar é falado pelo
+sintetizador, como antes. Falas com conteúdo variável, como as respostas do
+Codex e as mensagens de erro, nunca são gravadas.
+
+Para ver os nomes dos arquivos e o texto de cada um:
+
+    CodexVox.exe --falas
+
+Cada linha é `nome.wav: texto`. Grave o texto, salve com aquele nome e coloque
+na pasta `sons`. Se mudar o texto de uma fala no código, regrave o arquivo.
+Uma tecla pressionada durante uma fala gravada a interrompe e fica para a
+leitura seguinte (padrão do Dosvox); durante a abertura e o fim, a tecla é
+descartada.
+
+O som usa o `sv.toca` e o `sv.mensagem`, que dependem do `som.py` (módulo do
+sv, em LGPL-3.0, incluído nesta pasta). Ele precisa ficar junto do `sv.py`.
 
 ## Segurança e privacidade
 

@@ -24,6 +24,7 @@ TEMPO_INSTALACAO = 900
 TEMPO_DOWNLOAD = 3600
 VERIFICA = os.name == "nt"  # confere com --version; nos testes (Linux) cada teste liga ou desliga
 URL_RELEASE = "https://api.github.com/repos/openai/codex/releases/latest"
+URL_DIRETO = "https://github.com/openai/codex/releases/latest/download/%s"  # sem a API: ela limita os pedidos por internet (HTTP 403)
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 URL_LOGIN = re.compile(r"https://(?:[\w-]+\.)*openai\.com/\S*")
 CODIGO_LOGIN = re.compile(r"^\s*([A-Z0-9]{3,6}-[A-Z0-9]{3,6})\s*$")
@@ -171,21 +172,33 @@ def escolhe_arquivo(arquivos: list[dict], alvo: str) -> dict:
 def abre_url(url: str):
     pedido = urllib.request.Request(url, headers={"User-Agent": "CodexVox", "Accept": "application/vnd.github+json"})
     return urllib.request.urlopen(pedido, timeout=30)
+def fecha_erro(erro: OSError) -> None:
+    # um HTTPError (403, 404) guarda a conexão aberta até ser descartado
+    getattr(erro, "close", lambda: None)()
 def descreve_versao() -> dict:
     try:
         with abre_url(URL_RELEASE) as resposta:
             return json.load(resposta)
     except (OSError, ValueError) as erro:
+        fecha_erro(erro)
         raise ErroCodex("Não consegui consultar a versão mais recente do Codex. Verifique a internet. " + str(erro)[:150]) from erro
+def escolhe_download(alvo: str) -> dict:
+    # a API do GitHub só deixa 60 pedidos por hora por internet: em rede compartilhada ela recusa (403) e o link direto não
+    try:
+        return escolhe_arquivo(descreve_versao().get("assets", []), alvo)
+    except ErroCodex as erro:
+        nome = alvo + ".exe.zip"
+        return {"name": nome, "browser_download_url": URL_DIRETO % nome, "size": 0, "api": str(erro)}
 def baixa_arquivo(arquivo: dict, destino: Path, progresso, intervalo: float) -> None:
     tamanho = int(arquivo.get("size") or 0)
-    if tamanho and shutil.disk_usage(destino.parent).free < tamanho * 2:
-        raise ErroCodex("Não há espaço livre suficiente no disco para instalar o Codex.")
     esperado = str(arquivo.get("digest") or "").removeprefix("sha256:").lower()
     soma, feito, ultimo, limite = hashlib.sha256(), 0, time.monotonic(), time.monotonic() + TEMPO_DOWNLOAD
     cancelar = lambda: bool(progresso and progresso(feito, tamanho))  # o progresso devolve True para cancelar
     try:
         with abre_url(arquivo["browser_download_url"]) as origem, open(destino, "wb") as saida:
+            tamanho = tamanho or int(origem.headers.get("Content-Length") or 0)  # o link direto não traz o tamanho antes
+            if tamanho and shutil.disk_usage(destino.parent).free < tamanho * 2:
+                raise ErroCodex("Não há espaço livre suficiente no disco para instalar o Codex.")
             if cancelar():
                 raise ErroCodex("A instalação do Codex foi cancelada.")
             while bloco := origem.read(1 << 20):
@@ -201,7 +214,9 @@ def baixa_arquivo(arquivo: dict, destino: Path, progresso, intervalo: float) -> 
         if progresso:
             progresso(feito, tamanho)  # última chamada: deixa a interface falar 100 por cento
     except OSError as erro:
-        raise ErroCodex("Não consegui baixar o Codex. " + str(erro)[:150]) from erro
+        fecha_erro(erro)
+        raise ErroCodex("Não consegui baixar o Codex. Verifique a internet e tente de novo mais tarde. "
+                        + (arquivo.get("api", "") + " " if arquivo.get("api") else "") + str(erro)[:150]) from erro
     if esperado and soma.hexdigest() != esperado:
         raise ErroCodex("O arquivo do Codex baixado está corrompido. Tente de novo.")
 def escolhe_exe(nomes: list[str], alvo: str) -> str:
@@ -240,7 +255,7 @@ def confere_exe(caminho: Path) -> None:
 def baixa_codex(progresso=None, intervalo: float = 1.0) -> None:
     """Baixa o codex.exe da página de versões da OpenAI para a pasta do CodexVox. Não precisa de Node.
     progresso(feito, total): chamada a cada `intervalo` segundos com os bytes baixados; True cancela."""
-    arquivo = escolhe_arquivo(descreve_versao().get("assets", []), alvo_windows())
+    arquivo = escolhe_download(alvo_windows())
     pasta = proprio().parent
     pasta.mkdir(parents=True, exist_ok=True)
     baixado, pronto = pasta / "baixando.tmp", pasta / "codex.tmp"
@@ -524,7 +539,10 @@ class Codex:
         saida.unlink(missing_ok=True)
         codigo, bruto, erro = executa(self.comando + argumentos(retoma, saida), texto, self.trabalho)
         if codigo != 0:
-            raise ErroCodex(explica_erro(erro or bruto, bool(retoma)))
+            # o motivo pode estar nos eventos (saída padrão) mesmo que a saída de erros traga só um aviso sem relação
+            falha = ErroCodex(explica_conhecido(erro + "\n" + bruto, bool(retoma)) or explica_erro(erro or bruto, bool(retoma)))
+            falha.detalhe = "código %d\n%s\n%s" % (codigo, erro.strip()[-1500:], bruto.strip()[-1500:])
+            raise falha
         eventos = le_eventos(bruto)
         resposta = le_saida(saida) or ultima_mensagem(eventos)
         saida.unlink(missing_ok=True)

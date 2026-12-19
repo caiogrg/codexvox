@@ -1,10 +1,10 @@
-﻿"""
+"""
 Módulo scriptvox.
 Traduz a semântica do scriptvox para o Python com dvcs.
 É a única porta do sistema para o dvcs: os demais módulos importam sv, nunca dvcs. O que não tem nome do Scriptvox passa direto para o dvcs.
 """
 
-import dvcs
+import dvcs, som, sys, time
 from dvcs import *
 
 def inicia(): sintInic(0, "")  # ativa a síntese de voz; quem inicia o programa chama uma vez
@@ -16,7 +16,7 @@ def __getattr__(nome):
     return getattr(dvcs, nome)
 
 COMANDOS = ["ajuda", "teclado", "escreve", "fala", "soletra", "bipa", "cor",
-    "fundo", "tela", "Menu", "le", "janela", "toca", "termina"]
+    "fundo", "tela", "Menu", "le", "janela", "toca", "pasta_som", "mensagem", "termina"]
 TECLAS = ["ENTER", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
     "CONTROL_F1", "CONTROL_F2", "CONTROL_F3", "CONTROL_F4", "CONTROL_F5", "CONTROL_F6",
     "CONTROL_F7", "CONTROL_F8", "CONTROL_F9", "CONTROL_F10", "CONTROL_F11", "CONTROL_F12",
@@ -27,6 +27,19 @@ CORES = ["BLACK", "BLUE", "GREEN", "CYAN", "RED", "MAGENTA", "BROWN", "LIGHTGRAY
     "YELLOW", "WHITE"]
 __all__ = COMANDOS + TECLAS + CORES + ["inicia"]  # inicia não é comando do Scriptvox: fica fora do menu de ajuda
 
+def pasta_som(caminho: str):
+    """Define a pasta de sons e arquivos de voz. Se não for chamada, usa a pasta do programa."""
+    som.define_pasta(caminho)
+
+def mensagem(som: str="", texto: str= "", espera:bool= True, quebra: bool= True, devolve: bool= True):
+    """Escreve o texto na tela, sem sintetizá-lo, e toca o som gravado, que fala o texto no lugar do sintetizador.
+    espera=True: espera o som terminar (uma tecla o interrompe); False: continua a execução.
+    Se o som não existir ou não tocar, o texto é falado pelo sintetizador. quebra=False: não quebra a linha.
+    Retorna True se tocou o som."""
+    if texto: escreve(texto, mudo=True, quebra=quebra)
+    if som and toca(som, espera, devolve): return True
+    if texto: fala(texto, espera=espera)
+    return False
 
 def teclado() -> bool:
     """Equivalente ao observa teclado do Scriptvox.
@@ -196,23 +209,22 @@ def janela(titulo: str=""):
     """Altera o título da janela."""
     setWindowTitle(titulo)
 
-def toca(arquivo: str, espera: bool= True) -> bool:
+def toca(arquivo: str, espera: bool= True, devolve: bool= True) -> bool:
     """Toca um arquivo de som (wav ou mp3, sem a extensão) e, se espera=True, só volta quando termina ou quando uma tecla é pressionada.
+    devolve=True: a tecla que interrompe fica no buffer, para quem vier depois a ler (padrão do Dosvox); False: a tecla é descartada.
     espera=False: começa a tocar e continua a execução. Sem arquivo (""), para todos os sons, como o fala() vazio para a fala. Retorna False se o arquivo não existir ou não tocar."""
-    import som, time
     if not arquivo:
         som.para()
         return True
     if not som.toca(arquivo): return False
     while espera and som.tocando(arquivo):
         if keyPressed():
-            readKey()
+            if not devolve: readKey()
             som.para(arquivo)
         time.sleep(0.02)
     return True
 
 def termina(texto: str= ""):
-    import sys
     if texto: sintWriteln(texto)
     sintFim()
     sys.exit()
