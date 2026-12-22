@@ -1,5 +1,7 @@
 """Ponte entre o Codex CLI e o DOSVOX. Sem interface: roda e testa em qualquer console."""
 from __future__ import annotations
+import dataclasses
+import filecmp
 import json
 import hashlib
 import http.client
@@ -22,6 +24,9 @@ TEMPO_INSTRUCOES = 30
 TEMPO_NAVEGADOR = 5
 TEMPO_INSTALACAO = 900
 TEMPO_DOWNLOAD = 3600
+TEMPO_AGENTE = 1800  # um pedido que mexe em arquivos pode levar bem mais que uma pergunta
+LIMITE_COPIA = 100 * 1024 * 1024  # bytes: pasta maior que isso não entra no modo agente, pois não dá para fazer a cópia de segurança
+COPIAS_GUARDADAS = 3
 VERIFICA = os.name == "nt"  # confere com --version; nos testes (Linux) cada teste liga ou desliga
 URL_RELEASE = "https://api.github.com/repos/openai/codex/releases/latest"
 URL_DIRETO = "https://github.com/openai/codex/releases/latest/download/%s"  # sem a API: ela limita os pedidos por internet (HTTP 403)
@@ -36,12 +41,19 @@ ORIENTACAO = (
     "Responda em português do Brasil, em texto corrido e simples, sem markdown, "
     "sem tabelas e sem links, a menos que ela peça. Seja objetivo."
 )
+ORIENTACAO_PASTA = (" A pasta atual tem os arquivos da pessoa: você pode lê-los para responder, "
+                    "mas não altere nada.")
+ORIENTACAO_AGENTE = (" Você pode criar e alterar arquivos desta pasta para cumprir o pedido, mas não mexa em nada fora dela "
+                     "e não apague arquivos. Ao terminar, diga em poucas frases o que fez.")
+MAX_PREFERIDAS = 40  # o Dosvox não diz quantos diretórios preferidos existem: lê DIRPREF1 a DIRPREF40 e ignora os vazios
 INSTALACAO = "Instale o Codex com: npm install -g @openai/codex. Depois faça login com: codex login."
 
 # --- erros ---
 class ErroCodex(Exception):
     """Erro com mensagem já pronta para ser lida em voz. `detalhe` guarda a saída completa, para o log."""
     detalhe = ""
+class Cancelado(ErroCodex):
+    """O usuário apertou Esc durante o pedido."""
 MESES = {m: i + 1 for i, m in enumerate("jan feb mar apr may jun jul aug sep oct nov dec".split())}
 NOMES_MESES = "janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro".split()
 def data_em_portugues(texto: str) -> str:
@@ -72,6 +84,37 @@ def explica_erro(erro: str, retomando: bool) -> str:
     linhas = [l.strip() for l in erro.splitlines() if l.strip()]
     detalhe = linhas[-1][:200] if linhas else "sem detalhes"
     return explica_conhecido(erro, retomando) or "O Codex terminou com erro. Detalhe: " + detalhe
+
+# --- pastas preferidas do Dosvox ---
+def valor_shell_folder(nome: str) -> str:
+    # pastas especiais do Windows pelo nome (Personal, My Music, Desktop...); "" fora do Windows ou se não existir
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders") as chave:
+            return str(winreg.QueryValueEx(chave, nome)[0])
+    except (ImportError, OSError):
+        return ""
+def pasta_especial(nome: str) -> str:
+    # o Dosvox escreve "*Personal", "*Desktop"..., que o Windows não aceita como caminho: o asterisco é curinga
+    chave = nome.lstrip("*").strip()
+    baixados = chave.lower() == "downloads"
+    achada = valor_shell_folder("{374DE290-123F-450C-8B35-FF9F5E45C9FB}" if baixados else chave)
+    return achada or (str(Path.home() / "Downloads") if baixados else "")
+def pastas_preferidas(ambiente) -> list[tuple[str, str]]:
+    """(nome, caminho) das pastas preferidas do Dosvox que existem, sem repetição. `ambiente` é o sv.sintAmbiente."""
+    achadas, vistas = [], set()
+    for numero in range(1, MAX_PREFERIDAS + 1):
+        linha = str(ambiente("PREFERIDOS", "DIRPREF%d" % numero) or "").strip()  # vazio e inexistente devolvem ""
+        caminho, nome = linha.rsplit(",", 1) if "," in linha else (linha, "")
+        caminho = pasta_especial(caminho.strip()) if caminho.strip().startswith("*") else os.path.expandvars(caminho.strip())
+        if not caminho or not os.path.isdir(caminho):
+            continue
+        caminho = os.path.normpath(caminho)
+        if os.path.normcase(caminho) in vistas:
+            continue
+        vistas.add(os.path.normcase(caminho))
+        achadas.append((nome.strip() or Path(caminho).name or caminho, caminho))
+    return achadas
 
 # --- localizar e executar ---
 def pasta_estado() -> Path:
@@ -281,9 +324,10 @@ def instala_codex(progresso=None, intervalo: float = 1.0) -> None:
         instala_com_npm(progresso, intervalo)
 
 # --- interface com o usuário ---
-def argumentos(retoma: str, saida: Path) -> list[str]:
+def argumentos(retoma: str, saida: Path, agente: bool = False) -> list[str]:
     inicio = ["exec", "resume"] if retoma else ["exec"]
-    opcoes = ["--json", "--skip-git-repo-check", "-c", 'sandbox_mode="read-only"', "-o", str(saida)]
+    sandbox = "workspace-write" if agente else "read-only"  # workspace-write só escreve na pasta de trabalho; nunca danger-full-access
+    opcoes = ["--json", "--skip-git-repo-check", "-c", 'sandbox_mode="%s"' % sandbox, "-o", str(saida)]
     return inicio + opcoes + ([retoma] if retoma else []) + ["-"]
 def pastas_node() -> list[str]:
     # o codex.cmd chama `node`; se o PATH deste processo for antigo (Node instalado depois), ele não acha
@@ -334,6 +378,157 @@ def executa(comando: list[str], entrada: str, pasta: Path, limite: float = 0) ->
         mata(processo)
         raise ErroCodex("O Codex demorou demais e foi interrompido.") from None
     return processo.returncode, decodifica(saida), decodifica(erro)
+
+def executa_eventos(comando: list[str], entrada: str, pasta: Path, ao_evento=None, cancelar=None, limite: float = 0):
+    """Como `executa`, mas lê a saída enquanto o Codex trabalha: `ao_evento(dict)` recebe cada evento JSON assim que chega e
+    `cancelar()` devolvendo True mata o processo (Cancelado). Devolve (código, saída padrão, saída de erros)."""
+    processo = inicia_processo(comando, pasta, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    linhas, erros, fila = [], [], queue.Queue()
+    def lê_saida():
+        # esta thread só lê e enfileira: quem narra chama a tela (dvcs), e o dvcs não aguenta ser chamado de outra thread
+        for bruta in iter(processo.stdout.readline, b""):
+            linha = decodifica(bruta)
+            linhas.append(linha)
+            if ao_evento:
+                try:
+                    evento = json.loads(linha)
+                    if isinstance(evento, dict):
+                        fila.put(evento)
+                except ValueError:
+                    pass
+    def entrega():
+        # roda na thread de quem chamou; um erro de quem narra nunca derruba o pedido
+        while not fila.empty():
+            try:
+                ao_evento(fila.get_nowait())
+            except Exception:
+                pass
+    def lê_erros():
+        erros.append(processo.stderr.read())
+    fios = [threading.Thread(target=lê_saida, daemon=True), threading.Thread(target=lê_erros, daemon=True)]
+    for fio in fios:
+        fio.start()
+    fim = time.monotonic() + (limite or TEMPO_MAXIMO)
+    try:
+        try:
+            processo.stdin.write(entrada.encode("utf-8"))
+            processo.stdin.close()
+        except OSError:  # o Codex já saiu; o motivo vem na saída
+            pass
+        while processo.poll() is None:
+            entrega()
+            if cancelar and cancelar():
+                raise Cancelado("Pedido cancelado.")
+            if time.monotonic() > fim:
+                raise ErroCodex("O Codex demorou demais e foi interrompido.")
+            time.sleep(0.05)
+    except BaseException:
+        encerra(processo)  # não o `mata`: o communicate dele brigaria com os fios que leem os canais
+        processo.wait()
+        raise
+    finally:
+        for fio in fios:
+            fio.join(5)
+        for canal in (processo.stdout, processo.stderr):
+            canal.close()
+    entrega()  # o que chegou entre a última volta do laço e o fim do processo
+    return processo.returncode, "".join(linhas), decodifica(b"".join(erros))
+
+# --- modo agente: cópia de segurança, comparação e narração ---
+@dataclasses.dataclass
+class Mudancas:
+    criados: list = dataclasses.field(default_factory=list)
+    alterados: list = dataclasses.field(default_factory=list)
+    apagados: list = dataclasses.field(default_factory=list)
+    def vazia(self) -> bool:
+        return not (self.criados or self.alterados or self.apagados)
+def arquivos_da_pasta(pasta: Path) -> dict:
+    achados = {}
+    for atual, _, nomes in os.walk(pasta):
+        for nome in nomes:
+            caminho = Path(atual) / nome
+            if not caminho.is_symlink():
+                achados[caminho.relative_to(pasta).as_posix()] = caminho
+    return achados
+def tamanho_da_pasta(pasta: Path, limite: int) -> int:
+    # para de somar ao passar do limite: numa pasta enorme não vale a pena contar até o fim
+    soma = 0
+    for caminho in arquivos_da_pasta(pasta).values():
+        try:
+            soma += caminho.stat().st_size
+        except OSError:
+            continue
+        if soma > limite:
+            break
+    return soma
+def faz_copia(pasta: Path, base: Path) -> Path:
+    """Copia a pasta de trabalho para base/copias/<data>/conteudo e devolve esse caminho. Guarda só as últimas copias."""
+    raiz = Path(base) / "copias"
+    destino = raiz / (time.strftime("%Y%m%d-%H%M%S") + "-%03d" % (time.time() * 1000 % 1000))
+    try:
+        shutil.copytree(pasta, destino / "conteudo", symlinks=True)
+        (destino / "origem.txt").write_text(str(Path(pasta).resolve()), encoding="utf-8")
+    except (OSError, shutil.Error) as erro:
+        shutil.rmtree(destino, ignore_errors=True)
+        raise ErroCodex("Não consegui fazer a cópia de segurança da pasta, então não mexi em nada. " + str(erro)[:120]) from erro
+    for velha in sorted(p for p in raiz.iterdir() if p.is_dir())[:-COPIAS_GUARDADAS]:
+        shutil.rmtree(velha, ignore_errors=True)
+    return destino / "conteudo"
+def ultima_copia(base: Path, pasta: Path) -> Path | None:
+    raiz = Path(base) / "copias"
+    for copia in sorted((p for p in raiz.iterdir() if p.is_dir()), reverse=True) if raiz.is_dir() else []:
+        try:
+            if (copia / "origem.txt").read_text(encoding="utf-8") == str(Path(pasta).resolve()):
+                return copia / "conteudo"
+        except OSError:
+            continue
+    return None
+def compara(copia: Path, pasta: Path) -> Mudancas:
+    antes, depois = arquivos_da_pasta(copia), arquivos_da_pasta(pasta)
+    return Mudancas(criados=sorted(set(depois) - set(antes)), apagados=sorted(set(antes) - set(depois)),
+                    alterados=sorted(r for r in set(antes) & set(depois) if not filecmp.cmp(antes[r], depois[r], shallow=False)))
+def restaura(copia: Path, pasta: Path) -> Mudancas:
+    """Devolve à pasta os arquivos alterados ou apagados, como estavam na cópia. Os arquivos novos não são apagados."""
+    feito = compara(copia, pasta)
+    for relativo in feito.alterados + feito.apagados:
+        destino = Path(pasta) / relativo
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(copia / relativo, destino)
+    return feito
+def resume_mudancas(m: Mudancas, por_grupo: int = 8) -> str:
+    # frase falada com o que mudou, por nome; passando de por_grupo nomes, só conta
+    def grupo(verbo: str, nomes: list) -> str:
+        if not nomes:
+            return ""
+        lista = ", ".join(nomes[:por_grupo]) + (" e mais %d" % (len(nomes) - por_grupo) if len(nomes) > por_grupo else "")
+        return "%s %d arquivo%s: %s. " % (verbo, len(nomes), "s" if len(nomes) > 1 else "", lista)
+    return (grupo("Criou", m.criados) + grupo("Alterou", m.alterados) + grupo("Apagou", m.apagados)).strip()
+def narracao(evento: dict, base: Path) -> str:
+    """Frase falada para um evento do Codex, ou "" se não vale a pena falar. Tolera nomes em camelCase e campos que faltem."""
+    item = evento.get("item") if isinstance(evento.get("item"), dict) else {}
+    tipo = str(item.get("type", "")).replace("_", "").lower()
+    if evento.get("type") == "item.started" and tipo == "commandexecution":
+        return "Executando um comando."
+    if evento.get("type") != "item.completed":
+        return ""
+    if tipo == "commandexecution" and item.get("status") == "declined":
+        return "Um comando foi recusado, porque o modo agente só deixa mexer na pasta de trabalho."
+    if tipo != "filechange":
+        return ""
+    verbos = {"add": "Criou", "update": "Alterou", "delete": "Apagou"}
+    frases = []
+    for mudanca in item.get("changes") or []:
+        if not isinstance(mudanca, dict):
+            continue
+        tipo_da_mudanca = mudanca.get("kind")
+        tipo_da_mudanca = tipo_da_mudanca.get("type") if isinstance(tipo_da_mudanca, dict) else tipo_da_mudanca
+        caminho = str(mudanca.get("path", ""))
+        try:
+            nome = os.path.relpath(caminho, base) if os.path.isabs(caminho) else caminho
+        except ValueError:  # outro disco no Windows
+            nome = caminho
+        frases.append("%s %s." % (verbos.get(tipo_da_mudanca, "Mexeu em"), nome.replace("\\", "/")))
+    return " ".join(frases[:3]) + (" E mais %d." % (len(frases) - 3) if len(frases) > 3 else "")
 
 # --- ler o resultado ---
 def le_eventos(texto: str) -> list[dict]:
@@ -413,7 +608,8 @@ def formata_para_editor(texto: str, largura: int = LARGURA_EDITOR) -> str:
 def salva_resposta(texto: str, pasta: Path) -> Path:
     # cópia completa (com links) em ANSI, já formatada para abrir no Edivox
     arquivo = Path(pasta) / "resposta.txt"
-    arquivo.write_text(formata_para_editor(texto).replace("\n", "\r\n") + "\r\n", encoding="cp1252", errors="replace")
+    # write_bytes: write_text no Windows troca \n por \r\n sozinho, e o \r\r\n resultante enche o Edivox de linhas em branco
+    arquivo.write_bytes((formata_para_editor(texto).replace("\n", "\r\n") + "\r\n").encode("cp1252", errors="replace"))
     return arquivo
 
 # --- login (codex login --device-auth) ---
@@ -490,8 +686,11 @@ class Login:
 class Codex:
     def __init__(self, pasta=None, comando=None):
         self.pasta = Path(pasta) if pasta else pasta_estado()
-        self.trabalho = self.pasta / "trabalho"
-        self.trabalho.mkdir(parents=True, exist_ok=True)
+        self.padrao = self.pasta / "trabalho"  # pasta vazia: o Codex só conversa
+        self.padrao.mkdir(parents=True, exist_ok=True)
+        self.trabalho = self.padrao  # onde o Codex trabalha nas perguntas; /pasta troca
+        self.agente = False  # modo agente: o Codex pode criar e alterar arquivos na pasta de trabalho (nunca fica ligado ao abrir)
+        self.mudancas = None  # o que o último pedido mudou na pasta, comparado com a cópia de segurança
         self.arquivo_id = self.pasta / "conversa.id"
         self.comando = comando or achar_codex()
     def conversa(self) -> str:
@@ -501,11 +700,43 @@ class Codex:
         return valor if ID_VALIDO.fullmatch(valor) else ""
     def nova(self) -> None:
         self.arquivo_id.unlink(missing_ok=True)
+    def muda_pasta(self, caminho=None) -> None:
+        # a escolha vale só nesta execução (nunca fica salva) e a conversa recomeça, pois muda o que o Codex enxerga
+        if caminho and not os.path.isdir(caminho):
+            raise ErroCodex("Essa pasta não existe: %s." % caminho)
+        self.trabalho = Path(caminho) if caminho else self.padrao
+        self.agente = False  # outra pasta, outra decisão: o modo agente precisa ser ligado de novo
+        self.nova()
+    def confere_agente(self) -> None:
+        # as condições para ligar o modo agente; a interface chama antes de pedir a confirmação
+        if self.trabalho == self.padrao:
+            raise ErroCodex("Escolha antes a pasta de trabalho. Digite barra pasta.")
+        pasta = self.trabalho.resolve()
+        if pasta.parent == pasta or pasta == Path.home().resolve():
+            raise ErroCodex("Essa pasta é ampla demais para o modo agente. Escolha a pasta de um projeto.")
+        if tamanho_da_pasta(pasta, LIMITE_COPIA) > LIMITE_COPIA:
+            raise ErroCodex("Essa pasta passa de %d megabytes e não dá para fazer a cópia de segurança. "
+                            "Escolha a pasta de um projeto menor." % (LIMITE_COPIA // 1024 // 1024))
+    def liga_agente(self) -> None:
+        self.confere_agente()
+        self.agente = True
+        self.nova()  # a conversa nasce com a permissão de escrever, e não a herda de uma só de leitura
+    def desliga_agente(self) -> None:
+        self.agente = False
+        self.nova()
+    def mudancas_desde_a_copia(self) -> Mudancas | None:
+        copia = ultima_copia(self.pasta, self.trabalho)
+        return compara(copia, self.trabalho) if copia else None
+    def desfaz(self) -> Mudancas:
+        copia = ultima_copia(self.pasta, self.trabalho)
+        if not copia:
+            raise ErroCodex("Não há cópia de segurança desta pasta.")
+        return restaura(copia, self.trabalho)
 
     # --- login ---
     def confere_login(self) -> None:
         # sem login o Codex fica tentando reconectar por minutos; `login status` responde na hora
-        codigo, bruto, erro = executa(self.comando + ["login", "status"], "", self.trabalho, 30)
+        codigo, bruto, erro = executa(self.comando + ["login", "status"], "", self.padrao, 30)
         if codigo == 0:
             return
         detalhe = (bruto + " " + erro).strip()[:300] or "sem texto"
@@ -515,29 +746,42 @@ class Codex:
         raise ErroCodex("Não consegui conferir o login do Codex. Código %d. Resposta: %s. Programa: %s"
                         % (codigo, detalhe, " ".join(self.comando)))
     def logado(self) -> bool:
-        return executa(self.comando + ["login", "status"], "", self.trabalho, 30)[0] == 0
+        return executa(self.comando + ["login", "status"], "", self.padrao, 30)[0] == 0
     def inicia_login(self, por_codigo: bool = False) -> Login:
-        return Login(self.comando, self.trabalho, por_codigo)
+        return Login(self.comando, self.padrao, por_codigo)
     def desconecta(self) -> None:
         # `codex logout` apaga o login guardado; a conversa também é da conta, então recomeça
-        codigo, bruto, erro = executa(self.comando + ["logout"], "", self.trabalho, 30)
+        codigo, bruto, erro = executa(self.comando + ["logout"], "", self.padrao, 30)
         if self.logado():
             detalhe = (bruto + " " + erro).strip()[:200] or "sem detalhes"
             raise ErroCodex("Não consegui desconectar a conta. Código %d. %s" % (codigo, detalhe))
         self.nova()
 
     # --- pergunta ---
-    def pergunta(self, texto: str) -> str:
+    def pergunta(self, texto: str, ao_evento=None, cancelar=None) -> str:
+        """`ao_evento(dict)` recebe os eventos do Codex enquanto ele trabalha; `cancelar()` devolvendo True interrompe (Cancelado)."""
         texto = texto.strip()
         if not texto:
             raise ErroCodex("A pergunta está vazia.")
         self.confere_login()
         retoma = self.conversa()
+        if not self.trabalho.is_dir():
+            raise ErroCodex("A pasta de trabalho não existe mais. Digite barra pasta para escolher outra.")
         if not retoma:
-            texto = ORIENTACAO + "\n\nPergunta: " + texto
+            orientacao = ORIENTACAO_AGENTE if self.agente else ORIENTACAO_PASTA if self.trabalho != self.padrao else ""
+            texto = ORIENTACAO + orientacao + "\n\nPergunta: " + texto
+        self.mudancas = None
+        copia = faz_copia(self.trabalho, self.pasta) if self.agente else None
+        try:
+            return self.executa_pergunta(texto, retoma, ao_evento, cancelar)
+        finally:
+            if copia:  # também quando deu erro ou foi cancelado: o que mudou até ali precisa ser contado
+                self.mudancas = compara(copia, self.trabalho)
+    def executa_pergunta(self, texto: str, retoma: str, ao_evento, cancelar) -> str:
         saida = self.pasta / "ultima.utf8.tmp"
         saida.unlink(missing_ok=True)
-        codigo, bruto, erro = executa(self.comando + argumentos(retoma, saida), texto, self.trabalho)
+        codigo, bruto, erro = executa_eventos(self.comando + argumentos(retoma, saida, self.agente), texto, self.trabalho,
+                                              ao_evento, cancelar, TEMPO_AGENTE if self.agente else 0)
         if codigo != 0:
             # o motivo pode estar nos eventos (saída padrão) mesmo que a saída de erros traga só um aviso sem relação
             falha = ErroCodex(explica_conhecido(erro + "\n" + bruto, bool(retoma)) or explica_erro(erro or bruto, bool(retoma)))
@@ -558,6 +802,7 @@ class Demonstracao:
     def __init__(self):
         self.pasta = pasta_estado()
         self.pasta.mkdir(parents=True, exist_ok=True)
+        self.trabalho = self.pasta
         self.numero = 0
     def nova(self) -> None:
         self.numero = 0
@@ -565,7 +810,23 @@ class Demonstracao:
         return True
     def desconecta(self) -> None:
         pass
-    def pergunta(self, texto: str) -> str:
+    agente, mudancas = False, None
+    def muda_pasta(self, caminho=None) -> None:
+        self.agente = False
+        self.nova()
+    def confere_agente(self) -> None:
+        pass
+    def liga_agente(self) -> None:
+        self.agente = True
+        self.nova()
+    def desliga_agente(self) -> None:
+        self.agente = False
+        self.nova()
+    def mudancas_desde_a_copia(self):
+        return None
+    def desfaz(self):
+        raise ErroCodex("Não há cópia de segurança desta pasta.")
+    def pergunta(self, texto: str, ao_evento=None, cancelar=None) -> str:
         self.numero += 1
         return ("**Modo demonstração**, pergunta número %d. Você escreveu: `%s`.\n\n"
                 "- primeiro item da lista\n- segundo item da lista\n\n"

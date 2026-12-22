@@ -1,5 +1,6 @@
 """CodexVox: conversa por voz com o Codex dentro do DOSVOX (dvcs + sv)."""
 from __future__ import annotations
+import faulthandler
 import os
 import subprocess
 import sys
@@ -15,7 +16,7 @@ except ImportError as erro:
     sv, erro_sv = None, str(erro)  # sem o sv, cai para o console comum (útil para testar)
 
 # --- textos ---
-VERSAO = "1.2"
+VERSAO = "1.4"
 CREDITOS = (
     "CodexVox, versão " + VERSAO + ". Primeira versão, em ScriptVox: Jonas Macedo. "
     "Pedido: Antonio Muniz. "
@@ -30,6 +31,9 @@ AJUDA = (
     "barra nova começa outra conversa, "
     "barra configurar conecta o Codex a uma conta pelo navegador, "
     "barra desconectar sai da conta, "
+    "barra pasta escolhe a pasta de trabalho do Codex, "
+    "barra agente liga ou desliga o modo agente, em que o Codex pode alterar arquivos da pasta, "
+    "barra desfazer volta os arquivos ao que eram antes do último pedido, "
     "barra editor abre a última resposta no Edivox, "
     "barra sobre mostra os créditos, "
     "barra sair encerra."
@@ -46,6 +50,9 @@ FALAS = {
     "login_codigo": "Vou abrir o navegador. Entre na sua conta e digite o código que vou soletrar. "
                     "Este modo só funciona se o login por código estiver ativado nas configurações de segurança do ChatGPT.",
     "login_teclas": "Tecle C para ouvir o código de novo, A para abrir o navegador de novo, ou Esc para cancelar.",
+    "peca": "Peça ao Codex.", "trabalhando": "O Codex está trabalhando. Aguarde. Esc cancela.",
+    "pasta_instrucao": "Cole o caminho da pasta e tecle Enter. As setas para cima e para baixo escolhem as pastas "
+                       "preferidas do Dosvox. Esc cancela.",
     "ja_conectado": "O Codex já está conectado a uma conta.", "login_cancelado": "Login cancelado.",
     "sem_endereco": "Ainda não tenho o endereço.", "login_pronto": "Pronto. O Codex está conectado.",
     "login_nao_concluido": "O login não foi concluído. Tente logar novamente.",
@@ -63,7 +70,8 @@ FALAS = {
 FALAS.update({"por_cento_%d" % n: "%d por cento." % n for n in range(10, 101, 10)})
 CHAVES = {texto: chave for chave, texto in FALAS.items()}  # texto -> chave, para o escreve achar o arquivo
 ITENS_MENU = [("Fazer uma pergunta", ""), ("Nova conversa", "/nova"), ("Conectar a conta", "/configurar"),
-              ("Desconectar a conta", "/desconectar"),
+              ("Desconectar a conta", "/desconectar"), ("Escolher a pasta de trabalho", "/pasta"),
+              ("Modo agente", "/agente"), ("Desfazer o último pedido", "/desfazer"),
               ("Abrir a última resposta no Edivox", "/editor"), ("Ajuda", "/ajuda"),
               ("Sobre e créditos", "/sobre"), ("Sair", "/sair")]
 
@@ -74,16 +82,40 @@ def registra(texto: str) -> None:
     with open(pasta / "codexvox.log", "a", encoding="utf-8") as arquivo:
         arquivo.write(texto + "\n")
 
+ARQUIVO_FALHA = []  # mantém aberto o arquivo do faulthandler enquanto o programa roda
+def ativa_registro_de_falha() -> None:
+    # uma falha nativa (como a da janela do dvcs) derruba o Python sem traceback; o faulthandler deixa o rastro no log
+    try:
+        pasta = ponte.pasta_estado()
+        pasta.mkdir(parents=True, exist_ok=True)
+        ARQUIVO_FALHA.append(open(pasta / "codexvox.log", "a", encoding="utf-8"))
+        faulthandler.enable(file=ARQUIVO_FALHA[-1])
+    except Exception:
+        pass
 # --- voz (únicos pontos que tocam o sv; ajuste aqui se a assinatura for outra) ---
+def largura_da_tela() -> int:
+    try:
+        return max(20, sv.tela(tamanho=True)[0] - 1)  # uma coluna a menos: na última o console quebra sozinho
+    except Exception:
+        return 79
+def na_tela(texto: str) -> None:
+    # escreve sem falar, quebrando por palavras na largura da janela (o console quebraria no meio das palavras)
+    largura = largura_da_tela()
+    sv.escreve([linha for paragrafo in str(texto).split("\n") for linha in ponte.quebra(paragrafo, largura)], mudo=True, lista=True)
 def escreve(texto: str) -> None:
-    if sv and texto in CHAVES and hasattr(sv, "mensagem"):  # fala fixa: escreve na tela e toca o WAV; sem ele, o sintetizador fala
-        sv.mensagem(CHAVES[texto], texto)
+    if not sv:
+        print(texto)
+        return
+    na_tela(texto)
+    if texto in CHAVES:  # fala fixa: toca o WAV (uma tecla o interrompe); sem o arquivo, o sintetizador fala
+        if not sv.toca(CHAVES[texto]):
+            sv.fala(texto)
     else:
-        sv.escreve(texto) if sv else print(texto)
+        sv.fala(texto, espera=False)
 def inicia() -> None:
     if sv:
         sv.inicia()
-        sv.pasta_som(str(pasta_sons()))  # onde o sv.toca e o sv.mensagem procuram os arquivos de som
+        sv.pasta_som(str(pasta_sons()))  # onde o sv.toca procura os arquivos de som
 def le(aviso: str, tecla: bool = False) -> str:
     escreve(aviso)  # o primeiro parâmetro de sv.le é `mudo`: passar o aviso ali deixaria a leitura sem voz
     if tecla:  # uma tecla só, sem Enter; devolve em minúsculas
@@ -178,22 +210,25 @@ def le_pergunta(aviso: str) -> tuple[str, str]:
     return texto or "", nome
 
 # --- menu ---
-def escolhe_item() -> str:
-    # abre o menu e devolve o comando do item escolhido; "" se o usuário só voltou (Esc ou "Fazer uma pergunta")
-    nomes = [nome for nome, _ in ITENS_MENU]
+def menu(itens: list[str]) -> str:
+    # abre um menu e devolve o texto do item escolhido; "" se o usuário voltou com Esc ou se o menu não está disponível
     if not sv:
-        escreve_linhas(["%d. %s" % (i + 1, n) for i, n in enumerate(nomes)])
+        escreve_linhas(["%d. %s" % (i + 1, n) for i, n in enumerate(itens)])
         escolha = input("Número: ").strip()
-        return ITENS_MENU[int(escolha) - 1][1] if escolha.isdigit() and 0 < int(escolha) <= len(nomes) else ""
+        return itens[int(escolha) - 1] if escolha.isdigit() and 0 < int(escolha) <= len(itens) else ""
     try:
         sv.tela(limpa=True)
-        tecla, item = sv.Menu(1, 1, nomes).executa()
+        tecla, item = sv.Menu(1, 1, itens).executa()
         sv.tela(limpa=True)
     except (ImportError, AttributeError) as erro:  # o menu.py não está junto do programa
         registra("menu: " + str(erro))
         escreve(FALAS["menu_indisponivel"])
         return ""
-    return "" if nome_tecla(tecla) == "esc" else dict(ITENS_MENU)[item]
+    return "" if nome_tecla(tecla) == "esc" else item
+def escolhe_item() -> str:
+    # devolve o comando do item escolhido; "" se o usuário só voltou (Esc ou "Fazer uma pergunta")
+    item = menu([nome for nome, _ in ITENS_MENU])
+    return dict(ITENS_MENU)[item] if item else ""
 
 # --- conversa ---
 def abre_editor(codex) -> None:
@@ -216,6 +251,70 @@ def avisa_login(url: str, codigo: str, por_codigo: bool) -> None:
     abre_endereco(url)
     soletra(codigo)
     escreve(FALAS["login_teclas"])
+
+# --- pasta de trabalho ---
+SEM_PASTA = "Sem pasta de trabalho"
+def direcao_seta(lida) -> int:
+    # -1 seta para cima, +1 para baixo, 0 outra tecla; o sv devolve b"P" para a seta para baixo, que não é a constante BAIXO
+    if mesma_tecla(lida, "CIMA"):
+        return -1
+    if mesma_tecla(lida, "BAIXO"):
+        return 1
+    return {b"H": -1, b"P": 1, "H": -1, "P": 1, 72: -1, 80: 1}.get(lida, 0)
+def le_pasta(preferidas: list[tuple[str, str]]) -> tuple[str, str] | None:
+    """Campo do caminho, no padrão do Dosvox: cole o caminho e tecle Enter; seta para cima ou para baixo percorre as pastas
+    preferidas (e, no fim da volta, "Sem pasta de trabalho"). Devolve (caminho, nome falado), ("", ...) para tirar a pasta,
+    ou None se o usuário desistiu (Esc, ou Enter com o campo vazio)."""
+    itens = preferidas + [(SEM_PASTA, "")]
+    escreve(FALAS["pasta_instrucao"])
+    texto, atual = "", None
+    while True:
+        if sv:
+            texto, lida = sv.le(edita=True, term=texto, tamanho=260)
+            texto = texto or ""
+        else:
+            texto, lida = input() or "", "enter"
+        nome = nome_tecla(lida)
+        passo = direcao_seta(lida)
+        if nome == "esc":
+            return None
+        if passo:
+            atual = (0 if passo > 0 else len(itens) - 1) if atual is None else (atual + passo) % len(itens)
+            texto = itens[atual][1]
+            if sv:
+                sv.escreve("", mudo=True)  # a edição deixa o cursor no começo do campo: sem a quebra de linha o nome escreve por cima dele
+            escreve(itens[atual][0])
+        elif nome == "enter":
+            texto = texto.strip().strip('"')
+            escolhido = itens[atual] if atual is not None else ("", "")
+            if not texto:
+                return ("", SEM_PASTA) if escolhido[0] == SEM_PASTA else None
+            return texto, escolhido[0] if texto == escolhido[1] else ""  # o nome só vale se o caminho não foi editado
+def pasta_de_trabalho(codex, caminho: str = "") -> None:
+    nome = ""
+    if not caminho:
+        escolha = le_pasta(ponte.pastas_preferidas(sv.sintAmbiente) if sv else [])
+        if escolha is None:
+            return
+        caminho, nome = escolha
+    if not caminho:
+        codex.muda_pasta(None)
+        escreve("O Codex não tem mais pasta de trabalho e só conversa. A conversa recomeçou.")
+        return
+    if not os.path.isdir(caminho):
+        escreve("Essa pasta não existe.")
+        return
+    nome = nome or os.path.basename(os.path.normpath(caminho)) or caminho  # o nome da preferida é o que o usuário conhece do Dosvox
+    if le("Pasta %s. O Codex poderá ler os arquivos dela, e o que ele ler é enviado ao serviço da OpenAI. "
+          "Tecle S para sim ou N para não." % nome, tecla=True).strip().lower() not in ("s", "sim"):
+        escreve("Cancelado. A pasta de trabalho continua a mesma.")
+        return
+    try:
+        codex.muda_pasta(caminho)
+    except ponte.ErroCodex as erro:
+        escreve(str(erro))
+        return
+    escreve("Pasta de trabalho: %s. A conversa recomeçou." % nome)
 
 # --- login ---
 def configurar(codex, por_codigo: bool = False) -> None:
@@ -268,6 +367,8 @@ def desconectar(codex) -> None:
 
 # --- comandos ---
 def comando(texto: str, codex) -> None:
+    argumento = texto.partition(" ")[2].strip().strip('"')  # o que vem depois do comando, com as maiúsculas originais
+    texto = texto.lower()
     if texto == "/nova":
         codex.nova()
         escreve(FALAS["conversa_nova"])
@@ -280,6 +381,14 @@ def comando(texto: str, codex) -> None:
         except Exception as erro:  # a janela do dvcs não pode fechar sem explicar
             registra(traceback.format_exc())
             escreve("Erro inesperado: " + str(erro))
+    elif texto.split()[0] == "/pasta":
+        pasta_de_trabalho(codex, argumento)
+    elif texto.split()[0] in ("/agente", "/desfazer"):
+        try:
+            modo_agente(codex) if texto.startswith("/agente") else desfazer(codex)
+        except Exception as erro:  # a janela do dvcs não pode fechar sem explicar
+            registra(traceback.format_exc())
+            escreve("Erro inesperado: " + str(erro))
     elif texto == "/editor":
         abre_editor(codex)
     elif texto == "/sobre":
@@ -287,21 +396,83 @@ def comando(texto: str, codex) -> None:
     else:
         escreve(FALAS["ajuda"])
 
+# --- modo agente ---
+MAX_NARRACOES = 15  # passando disso o que mudou vem só no resumo final
+def nome_da_pasta(codex) -> str:
+    return os.path.basename(os.path.normpath(str(codex.trabalho))) or str(codex.trabalho)
+def modo_agente(codex) -> None:
+    if codex.agente:
+        codex.desliga_agente()
+        escreve("Modo agente desligado. O Codex volta a só ler. A conversa recomeçou.")
+        return
+    try:
+        codex.confere_agente()
+    except ponte.ErroCodex as erro:
+        escreve(str(erro))
+        return
+    if le("Modo agente na pasta %s. O Codex poderá criar, alterar e apagar arquivos dela, e o que ele ler é enviado ao serviço "
+          "da OpenAI. Antes de cada pedido o programa faz uma cópia de segurança, e barra desfazer restaura. Esc cancela um "
+          "pedido. Tecle S para sim ou N para não." % nome_da_pasta(codex), tecla=True).strip().lower() not in ("s", "sim"):
+        escreve("Cancelado. O modo agente continua desligado.")
+        return
+    codex.liga_agente()
+    escreve("Modo agente ligado na pasta %s. A conversa recomeçou." % nome_da_pasta(codex))
+def relata_mudancas(codex) -> None:
+    # depois de cada pedido no modo agente: o que mudou na pasta, comparado com a cópia de segurança
+    mudancas = getattr(codex, "mudancas", None)
+    if not getattr(codex, "agente", False) or mudancas is None:
+        return
+    if mudancas.vazia():
+        escreve("Nenhum arquivo foi alterado.")
+    else:
+        escreve(ponte.resume_mudancas(mudancas) + " Digite barra desfazer para voltar ao que era antes.")
+def desfazer(codex) -> None:
+    mudancas = codex.mudancas_desde_a_copia()
+    if mudancas is None:
+        escreve("Não há cópia de segurança desta pasta.")
+        return
+    voltam = mudancas.alterados + mudancas.apagados
+    if not voltam:
+        escreve("Nada para desfazer." if mudancas.vazia() else "Só há arquivos novos, e eles não são apagados. Nada foi restaurado.")
+        return
+    if le("Voltar %d arquivo%s ao que %s antes do último pedido: %s. Arquivos novos continuam na pasta. Tecle S para sim ou N para não."
+          % (len(voltam), "s" if len(voltam) > 1 else "", "eram" if len(voltam) > 1 else "era", ", ".join(voltam[:8])), tecla=True
+          ).strip().lower() not in ("s", "sim"):
+        escreve("Cancelado. Nada foi restaurado.")
+        return
+    codex.desfaz()
+    novos = (" Arquivos novos que ficaram: %s." % ", ".join(mudancas.criados[:8])) if mudancas.criados else ""
+    escreve("Pronto. %d arquivo%s restaurado%s.%s" % (len(voltam), "s" if len(voltam) > 1 else "", "s" if len(voltam) > 1 else "", novos))
+
 # --- pergunta ---
 def responde(texto: str, codex) -> None:
-    escreve(FALAS["consultando"])
+    agente = getattr(codex, "agente", False)
+    escreve(FALAS["trabalhando"] if agente else FALAS["consultando"])
+    narradas = [0]
+    def narra(evento: dict) -> None:
+        frase = ponte.narracao(evento, codex.trabalho)
+        if frase and narradas[0] < MAX_NARRACOES:
+            narradas[0] += 1
+            escreve(frase)
     try:
-        bruta = codex.pergunta(texto)
+        bruta = codex.pergunta(texto, narra if agente else None, lambda: tecla() == "esc")  # Esc cancela
+    except ponte.Cancelado:
+        escreve("Pedido cancelado.")
+        relata_mudancas(codex)
+        return
     except ponte.ErroCodex as erro:
         registra("pergunta: " + str(erro) + ("\n" + erro.detalhe if erro.detalhe else ""))  # o texto original do Codex, para diagnóstico
         escreve(str(erro))
+        relata_mudancas(codex)
         return
     except Exception as erro:  # a janela do dvcs não pode fechar sem explicar
         registra("pergunta: " + traceback.format_exc())
         escreve("Erro inesperado: " + str(erro))
+        relata_mudancas(codex)
         return
     ponte.salva_resposta(bruta, codex.pasta)
     escreve_linhas(ponte.limpa_fala(bruta))
+    relata_mudancas(codex)
 
 # --- instalação do Codex ---
 def espera_instalacao():
@@ -365,7 +536,7 @@ def principal(argv: list[str]) -> int:
     escreve(FALAS["inicio"])
     if sv: sv.janela("CodexVox")
     while True:
-        texto, tecla = le_pergunta(FALAS["pergunte"])
+        texto, tecla = le_pergunta(FALAS["peca"] if getattr(codex, "agente", False) else FALAS["pergunte"])
         texto = texto.strip()
         if tecla == "esc" or texto.lower() == "/sair":
             break
@@ -379,7 +550,7 @@ def principal(argv: list[str]) -> int:
         if tecla != "enter":
             continue
         if texto.startswith("/"):
-            comando(texto.lower(), codex)
+            comando(texto, codex)
         else:
             responde(texto, codex)
     escreve(FALAS["ate_logo"])
@@ -387,6 +558,7 @@ def principal(argv: list[str]) -> int:
     return 0
 
 if __name__ == "__main__":
+    ativa_registro_de_falha()
     registra("início, versão %s. sv carregado: %s. erro ao carregar o sv: %s" % (VERSAO, sv is not None, erro_sv or "nenhum"))
     try:
         codigo = principal(sys.argv[1:])
