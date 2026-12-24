@@ -4,11 +4,13 @@ import dataclasses
 import filecmp
 import json
 import hashlib
+import unicodedata
 import http.client
 import os
 import platform
 import queue
 import re
+import shlex
 import shutil
 import subprocess
 import textwrap
@@ -691,22 +693,42 @@ class Codex:
         self.trabalho = self.padrao  # onde o Codex trabalha nas perguntas; /pasta troca
         self.agente = False  # modo agente: o Codex pode criar e alterar arquivos na pasta de trabalho (nunca fica ligado ao abrir)
         self.mudancas = None  # o que o último pedido mudou na pasta, comparado com a cópia de segurança
-        self.arquivo_id = self.pasta / "conversa.id"
+        self.conversas = self.pasta / "conversas"  # uma conversa guardada por pasta de trabalho (e uma só do modo agente)
+        self.guarda_conversa_antiga()
         self.comando = comando or achar_codex()
+    # --- conversas guardadas ---
+    @property
+    def arquivo_id(self) -> Path:
+        # sem pasta de trabalho: codexvox.id. Com pasta: <nome>-<código>.id. O modo agente tem outro arquivo, porque
+        # retomar uma conversa mantém a permissão com que ela nasceu (só leitura ou escrita na pasta)
+        self.conversas.mkdir(parents=True, exist_ok=True)
+        if self.trabalho == self.padrao:
+            return self.conversas / "codexvox.id"
+        return self.conversas / (chave_da_pasta(self.trabalho) + ("-agente" if self.agente else "") + ".id")
+    def guarda_conversa_antiga(self) -> None:
+        # versões até a 1.3 guardavam uma conversa só, em conversa.id: passa para o lugar novo
+        antiga = self.pasta / "conversa.id"
+        if antiga.is_file():
+            alvo = self.conversas / "codexvox.id"
+            self.conversas.mkdir(parents=True, exist_ok=True)
+            if not alvo.exists():
+                antiga.replace(alvo)
+            else:
+                antiga.unlink(missing_ok=True)
     def conversa(self) -> str:
         if not self.arquivo_id.exists():
             return ""
         valor = self.arquivo_id.read_text(encoding="ascii", errors="ignore").strip()
         return valor if ID_VALIDO.fullmatch(valor) else ""
     def nova(self) -> None:
+        # recomeça só a conversa da pasta e do modo atuais; as das outras pastas ficam como estão
         self.arquivo_id.unlink(missing_ok=True)
     def muda_pasta(self, caminho=None) -> None:
-        # a escolha vale só nesta execução (nunca fica salva) e a conversa recomeça, pois muda o que o Codex enxerga
+        # a escolha vale só nesta execução (nunca fica salva); cada pasta volta à sua própria conversa, se ela existir
         if caminho and not os.path.isdir(caminho):
             raise ErroCodex("Essa pasta não existe: %s." % caminho)
         self.trabalho = Path(caminho) if caminho else self.padrao
         self.agente = False  # outra pasta, outra decisão: o modo agente precisa ser ligado de novo
-        self.nova()
     def confere_agente(self) -> None:
         # as condições para ligar o modo agente; a interface chama antes de pedir a confirmação
         if self.trabalho == self.padrao:
@@ -719,11 +741,9 @@ class Codex:
                             "Escolha a pasta de um projeto menor." % (LIMITE_COPIA // 1024 // 1024))
     def liga_agente(self) -> None:
         self.confere_agente()
-        self.agente = True
-        self.nova()  # a conversa nasce com a permissão de escrever, e não a herda de uma só de leitura
+        self.agente = True  # passa a valer a conversa do modo agente desta pasta (outro arquivo)
     def desliga_agente(self) -> None:
         self.agente = False
-        self.nova()
     def mudancas_desde_a_copia(self) -> Mudancas | None:
         copia = ultima_copia(self.pasta, self.trabalho)
         return compara(copia, self.trabalho) if copia else None
@@ -756,6 +776,14 @@ class Codex:
             detalhe = (bruto + " " + erro).strip()[:200] or "sem detalhes"
             raise ErroCodex("Não consegui desconectar a conta. Código %d. %s" % (codigo, detalhe))
         self.nova()
+
+    # --- comando livre ---
+    def comando_livre(self, args: list[str], cancelar=None) -> tuple[int, str]:
+        """Roda `codex <args>` na pasta de trabalho, sem entrada (o que pedir teclado falha em vez de travar).
+        Devolve (código, texto da saída e dos erros, sem cores). `cancelar()` devolvendo True levanta Cancelado."""
+        pasta = self.trabalho if self.trabalho.is_dir() else self.padrao
+        codigo, bruto, erro = executa_eventos(self.comando + args, "", pasta, None, cancelar)
+        return codigo, corta_saida(limpa_ansi("\n".join(t for t in (bruto.strip(), erro.strip()) if t)))
 
     # --- pergunta ---
     def pergunta(self, texto: str, ao_evento=None, cancelar=None) -> str:
@@ -797,6 +825,29 @@ class Codex:
             self.arquivo_id.write_text(novo, encoding="ascii")
         return resposta
 
+# --- conversas guardadas por pasta ---
+def chave_da_pasta(pasta: Path) -> str:
+    # nome legível (sem acento nem símbolo) + código curto do caminho completo: duas pastas "projeto" não se misturam
+    nome = unicodedata.normalize("NFKD", Path(pasta).name).encode("ascii", "ignore").decode()
+    nome = re.sub(r"[^A-Za-z0-9]+", "-", nome).strip("-").lower()[:30] or "pasta"
+    return "%s-%s" % (nome, hashlib.sha1(str(Path(pasta).resolve()).lower().encode("utf-8")).hexdigest()[:8])
+
+# --- comando livre (/codex): argumentos entregues direto ao Codex, para quem conhece a linha de comando ---
+PERIGOSOS = ("--dangerously-bypass-approvals-and-sandbox", "--yolo", "danger-full-access", "workspace-write", "--full-auto")
+LIMITE_SAIDA = 12000  # caracteres da saída mostrados; passando disso corta, como nas respostas
+def divide_comando(texto: str, windows: bool = os.name == "nt") -> list[str]:
+    # sem shell (nada de &, | ou >); no Windows a barra invertida do caminho fica e as aspas externas saem
+    try:
+        partes = shlex.split(texto, posix=not windows)
+    except ValueError:
+        raise ErroCodex("Há aspas sem fechar no comando.") from None
+    return [p[1:-1] if windows and len(p) > 1 and p[0] == p[-1] and p[0] in "\"'" else p for p in partes]
+def perigoso(args: list[str]) -> bool:
+    # opções que tiram ou afrouxam a proteção do Codex: pedem confirmação
+    return any(marca in a.lower() for a in args for marca in PERIGOSOS)
+def corta_saida(texto: str) -> str:
+    return texto if len(texto) <= LIMITE_SAIDA else texto[:LIMITE_SAIDA].rsplit("\n", 1)[0] + "\nA saída foi encurtada."
+
 # --- demonstração (sem Codex, para testar a interface) ---
 class Demonstracao:
     def __init__(self):
@@ -806,6 +857,8 @@ class Demonstracao:
         self.numero = 0
     def nova(self) -> None:
         self.numero = 0
+    def conversa(self) -> str:
+        return "demonstracao" if self.numero else ""
     def logado(self) -> bool:
         return True
     def desconecta(self) -> None:
@@ -813,19 +866,18 @@ class Demonstracao:
     agente, mudancas = False, None
     def muda_pasta(self, caminho=None) -> None:
         self.agente = False
-        self.nova()
     def confere_agente(self) -> None:
         pass
     def liga_agente(self) -> None:
         self.agente = True
-        self.nova()
     def desliga_agente(self) -> None:
         self.agente = False
-        self.nova()
     def mudancas_desde_a_copia(self):
         return None
     def desfaz(self):
         raise ErroCodex("Não há cópia de segurança desta pasta.")
+    def comando_livre(self, args: list[str], cancelar=None) -> tuple[int, str]:
+        return 0, "Modo demonstração: codex " + " ".join(args)
     def pergunta(self, texto: str, ao_evento=None, cancelar=None) -> str:
         self.numero += 1
         return ("**Modo demonstração**, pergunta número %d. Você escreveu: `%s`.\n\n"

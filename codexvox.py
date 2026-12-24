@@ -34,25 +34,19 @@ AJUDA = (
     "barra pasta escolhe a pasta de trabalho do Codex, "
     "barra agente liga ou desliga o modo agente, em que o Codex pode alterar arquivos da pasta, "
     "barra desfazer volta os arquivos ao que eram antes do último pedido, "
+    "barra codex passa um comando direto ao Codex, "
     "barra editor abre a última resposta no Edivox, "
     "barra sobre mostra os créditos, "
     "barra sair encerra."
 )
 TAMANHO_PERGUNTA = 500
-# falas fixas: chave = nome do arquivo em sons/<chave>.wav; sem o arquivo, o texto é falado pelo sintetizador
+# falas fixas curtas: chave = nome do arquivo em sons/<chave>.wav; sem o arquivo, o texto é falado pelo sintetizador
 FALAS = {
     "inicio": INICIO, "pergunte": "Pergunte ao Codex.", "consultando": "Consultando o Codex. Aguarde.",
-    "ate_logo": "Até logo.", "ajuda": AJUDA, "sobre": CREDITOS, "conversa_nova": "Conversa nova.",
+    "ate_logo": "Até logo.", "conversa_nova": "Conversa nova.",
     "tecle_para_sair": "Tecle qualquer tecla para sair.", "sem_resposta": "Ainda não há resposta para abrir.",
     "menu_indisponivel": "O menu não está disponível. Use os comandos com barra.",
-    "login_navegador": "O Codex vai abrir o navegador. Entre na sua conta e aceite o acesso. "
-                       "Tecle A se o navegador não abrir, ou Esc para cancelar.",
-    "login_codigo": "Vou abrir o navegador. Entre na sua conta e digite o código que vou soletrar. "
-                    "Este modo só funciona se o login por código estiver ativado nas configurações de segurança do ChatGPT.",
-    "login_teclas": "Tecle C para ouvir o código de novo, A para abrir o navegador de novo, ou Esc para cancelar.",
     "peca": "Peça ao Codex.", "trabalhando": "O Codex está trabalhando. Aguarde. Esc cancela.",
-    "pasta_instrucao": "Cole o caminho da pasta e tecle Enter. As setas para cima e para baixo escolhem as pastas "
-                       "preferidas do Dosvox. Esc cancela.",
     "ja_conectado": "O Codex já está conectado a uma conta.", "login_cancelado": "Login cancelado.",
     "sem_endereco": "Ainda não tenho o endereço.", "login_pronto": "Pronto. O Codex está conectado.",
     "login_nao_concluido": "O login não foi concluído. Tente logar novamente.",
@@ -67,7 +61,17 @@ FALAS = {
     "ainda_instalando": "Ainda instalando. Esc cancela.",
     "instalado": "Instalação concluída. Se ainda não conectou sua conta, digite barra configurar.",
 }
-FALAS.update({"por_cento_%d" % n: "%d por cento." % n for n in range(10, 101, 10)})
+# textos longos ou que o leitor de telas já fala sozinho (porcentagens): nunca são gravados, o sintetizador os fala
+TEXTOS = {
+    "sobre": CREDITOS,
+    "login_navegador": "O Codex vai abrir o navegador. Entre na sua conta e aceite o acesso. "
+                       "Tecle A se o navegador não abrir, ou Esc para cancelar.",
+    "login_codigo": "Vou abrir o navegador. Entre na sua conta e digite o código que vou soletrar. "
+                    "Este modo só funciona se o login por código estiver ativado nas configurações de segurança do ChatGPT.",
+    "login_teclas": "Tecle C para ouvir o código de novo, A para abrir o navegador de novo, ou Esc para cancelar.",
+    "pasta_instrucao": "Cole o caminho da pasta e tecle Enter. As setas para cima e para baixo escolhem as pastas "
+                       "preferidas do Dosvox. Esc cancela.",
+}
 CHAVES = {texto: chave for chave, texto in FALAS.items()}  # texto -> chave, para o escreve achar o arquivo
 ITENS_MENU = [("Fazer uma pergunta", ""), ("Nova conversa", "/nova"), ("Conectar a conta", "/configurar"),
               ("Desconectar a conta", "/desconectar"), ("Escolher a pasta de trabalho", "/pasta"),
@@ -147,9 +151,10 @@ def pasta_sons() -> Path:
 def toca_som(nome: str) -> bool:
     # abertura e fim: uma tecla pula o som e é descartada (devolve=False). False se não há o arquivo
     return bool(sv and hasattr(sv, "toca") and sv.toca(nome, True, False))
-def lista_falas() -> None:
-    for chave, texto in FALAS.items():
-        print("%s.wav: %s" % (chave, texto))
+def gravada(chave: str) -> bool:
+    return any((pasta_sons() / (chave + extensao)).is_file() for extensao in (".wav", ".mp3"))
+def linhas_das_falas(so_as_que_faltam: bool = False) -> list[str]:
+    return ["%s.wav: %s" % (chave, texto) for chave, texto in FALAS.items() if not (so_as_que_faltam and gravada(chave))]
 def caminho_curto(caminho: str) -> str:
     # no Windows, o nome 8.3 não tem espaços e é mais curto; se o disco não o tiver, devolve o caminho como está
     try:
@@ -245,12 +250,12 @@ def abre_editor(codex) -> None:
 
 def avisa_login(url: str, codigo: str, por_codigo: bool) -> None:
     if not por_codigo:
-        escreve(FALAS["login_navegador"])
+        escreve(TEXTOS["login_navegador"])
         return
-    escreve(FALAS["login_codigo"])
+    escreve(TEXTOS["login_codigo"])
     abre_endereco(url)
     soletra(codigo)
-    escreve(FALAS["login_teclas"])
+    escreve(TEXTOS["login_teclas"])
 
 # --- pasta de trabalho ---
 SEM_PASTA = "Sem pasta de trabalho"
@@ -266,7 +271,7 @@ def le_pasta(preferidas: list[tuple[str, str]]) -> tuple[str, str] | None:
     preferidas (e, no fim da volta, "Sem pasta de trabalho"). Devolve (caminho, nome falado), ("", ...) para tirar a pasta,
     ou None se o usuário desistiu (Esc, ou Enter com o campo vazio)."""
     itens = preferidas + [(SEM_PASTA, "")]
-    escreve(FALAS["pasta_instrucao"])
+    escreve(TEXTOS["pasta_instrucao"])
     texto, atual = "", None
     while True:
         if sv:
@@ -299,7 +304,7 @@ def pasta_de_trabalho(codex, caminho: str = "") -> None:
         caminho, nome = escolha
     if not caminho:
         codex.muda_pasta(None)
-        escreve("O Codex não tem mais pasta de trabalho e só conversa. A conversa recomeçou.")
+        escreve("O Codex não tem mais pasta de trabalho e só conversa." + continua(codex))
         return
     if not os.path.isdir(caminho):
         escreve("Essa pasta não existe.")
@@ -314,7 +319,7 @@ def pasta_de_trabalho(codex, caminho: str = "") -> None:
     except ponte.ErroCodex as erro:
         escreve(str(erro))
         return
-    escreve("Pasta de trabalho: %s. A conversa recomeçou." % nome)
+    escreve("Pasta de trabalho: %s.%s" % (nome, continua(codex)))
 
 # --- login ---
 def configurar(codex, por_codigo: bool = False) -> None:
@@ -368,6 +373,7 @@ def desconectar(codex) -> None:
 # --- comandos ---
 def comando(texto: str, codex) -> None:
     argumento = texto.partition(" ")[2].strip().strip('"')  # o que vem depois do comando, com as maiúsculas originais
+    bruto = texto.partition(" ")[2].strip()  # o mesmo, com as aspas: o /codex as repassa ao Codex
     texto = texto.lower()
     if texto == "/nova":
         codex.nova()
@@ -389,21 +395,79 @@ def comando(texto: str, codex) -> None:
         except Exception as erro:  # a janela do dvcs não pode fechar sem explicar
             registra(traceback.format_exc())
             escreve("Erro inesperado: " + str(erro))
+    elif texto.split()[0] == "/codex":
+        try:
+            comando_codex(codex, bruto)
+        except Exception as erro:  # a janela do dvcs não pode fechar sem explicar
+            registra(traceback.format_exc())
+            escreve("Erro inesperado: " + str(erro))
+    elif texto.split()[0] == "/falas":  # de desenvolvimento: fora da ajuda, do menu e do README
+        falas_do_programa(codex, "todas" in texto)
     elif texto == "/editor":
         abre_editor(codex)
     elif texto == "/sobre":
-        escreve(FALAS["sobre"])
+        escreve(TEXTOS["sobre"])
     else:
-        escreve(FALAS["ajuda"])
+        escreve(AJUDA)  # longa e sujeita a mudar a cada comando novo: fica fora das falas gravadas
+
+# --- comando livre (/codex) ---
+LINHAS_NA_TELA = 12  # saídas mais longas também vão para o resposta.txt, para ler no Edivox
+def comando_codex(codex, texto: str) -> None:
+    # /codex <argumentos>: o mesmo que `codex <argumentos>` no prompt de comando, na pasta de trabalho
+    if not texto:
+        escreve("Digite barra codex e o comando do Codex, sem a palavra codex. Exemplos: barra codex --version, barra codex login status.")
+        return
+    try:
+        args = ponte.divide_comando(texto)
+    except ponte.ErroCodex as erro:
+        escreve(str(erro))
+        return
+    if args and args[0].lower() == "codex":
+        args = args[1:]
+    if ponte.perigoso(args) and le("Atenção: este comando tira ou afrouxa a proteção do Codex, que poderá mexer em arquivos sem a cópia "
+                                   "de segurança e sem barra desfazer. Tecle S para executar ou N para cancelar.", tecla=True).strip().lower() not in ("s", "sim"):
+        escreve("Cancelado. Nada foi executado.")
+        return
+    escreve("Executando no Codex. Aguarde. Esc cancela.")
+    try:
+        codigo, saida = codex.comando_livre(args, lambda: tecla() == "esc")
+    except ponte.Cancelado:
+        escreve("Comando cancelado.")
+        return
+    except ponte.ErroCodex as erro:
+        registra("comando livre: " + str(erro))
+        escreve(str(erro))
+        return
+    linhas = [l.rstrip() for l in saida.split("\n") if l.strip()]
+    escreve_linhas(linhas or ["O comando não escreveu nada."])
+    if len(linhas) > LINHAS_NA_TELA:
+        ponte.salva_resposta(saida, codex.pasta)
+        escreve("A saída completa está no Edivox: digite barra editor.")
+    if codigo != 0:
+        escreve("O comando terminou com erro, código %d." % codigo)
+
+# --- falas gravadas (desenvolvimento) ---
+def falas_do_programa(codex, todas: bool = False) -> None:
+    # /falas mostra as falas fixas que ainda não têm arquivo em sons/; /falas todas, todas elas. A lista vai para a tela e para o Edivox
+    linhas = linhas_das_falas(not todas)
+    if not linhas:
+        escreve("Todas as falas fixas já têm arquivo gravado.")
+        return
+    na_tela("\n".join(linhas)) if sv else print("\n".join(linhas))
+    ponte.salva_resposta("\n".join(linhas), codex.pasta)
+    escreve("%d de %d falas%s. A lista está na tela e no Edivox: digite barra editor." % (len(linhas), len(FALAS), "" if todas else " sem arquivo"))
 
 # --- modo agente ---
 MAX_NARRACOES = 15  # passando disso o que mudou vem só no resumo final
+def continua(codex) -> str:
+    # depois de trocar de pasta ou de modo: avisa se há uma conversa guardada que será retomada
+    return " A conversa anterior continua. Digite barra nova para recomeçar." if codex.conversa() else ""
 def nome_da_pasta(codex) -> str:
     return os.path.basename(os.path.normpath(str(codex.trabalho))) or str(codex.trabalho)
 def modo_agente(codex) -> None:
     if codex.agente:
         codex.desliga_agente()
-        escreve("Modo agente desligado. O Codex volta a só ler. A conversa recomeçou.")
+        escreve("Modo agente desligado. O Codex volta a só ler." + continua(codex))
         return
     try:
         codex.confere_agente()
@@ -416,7 +480,7 @@ def modo_agente(codex) -> None:
         escreve("Cancelado. O modo agente continua desligado.")
         return
     codex.liga_agente()
-    escreve("Modo agente ligado na pasta %s. A conversa recomeçou." % nome_da_pasta(codex))
+    escreve("Modo agente ligado na pasta %s.%s" % (nome_da_pasta(codex), continua(codex)))
 def relata_mudancas(codex) -> None:
     # depois de cada pedido no modo agente: o que mudou na pasta, comparado com a cópia de segurança
     mudancas = getattr(codex, "mudancas", None)
@@ -490,7 +554,7 @@ def espera_instalacao():
             fala("O Codex tem %d megabytes. Vou avisar o andamento. Esc cancela." % (total >> 20))
         elif total and feito * 10 // total > estado["marco"]:
             estado["marco"] = feito * 10 // total
-            fala(FALAS["por_cento_%d" % (estado["marco"] * 10)])
+            fala("%d por cento." % (estado["marco"] * 10))
         elif estado["chamadas"] - estado["ultimo"] >= 20:
             fala(FALAS["ainda_instalando"])
         return False
@@ -520,9 +584,6 @@ def instala_codex_se_necessario() -> int:
 
 # --- programa ---
 def principal(argv: list[str]) -> int:
-    if "--falas" in argv:  # lista os arquivos de sons/ que o programa sabe tocar
-        lista_falas()
-        return 0
     inicia(); toca_som("abertura"); configuraDosvox()
     if "--demo" not in argv and instala_codex_se_necessario():
         espera_tecla()

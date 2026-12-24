@@ -9,6 +9,7 @@ DOSVOX fala a resposta.
 - [Como funciona](#como-funciona)
 - [Pasta de trabalho](#pasta-de-trabalho)
 - [Modo agente](#modo-agente)
+- [Comando direto ao Codex](#comando-direto-ao-codex)
 - [Sons e falas gravadas](#sons-e-falas-gravadas)
 - [Segurança e privacidade](#segurança-e-privacidade)
 - [Testar sem o Codex](#testar-sem-o-codex)
@@ -76,12 +77,13 @@ a última resposta no Edivox, Ajuda, Sobre e créditos, Sair.
 Setas navegam, a primeira letra do item busca, Enter escolhe e Esc volta para
 a pergunta.
 
-Comandos com barra, que continuam valendo: `/nova` (outra conversa),
+Comandos com barra, que continuam valendo: `/nova` (recomeça a conversa da pasta em uso),
 `/configurar` (conecta o Codex a uma conta pelo navegador;
 `/configurar codigo` usa o login por código),
 `/desconectar` (sai da conta, depois de confirmar com S),
 `/pasta` (escolhe a pasta de trabalho), `/agente` (liga ou desliga o modo
 agente) e `/desfazer` (restaura os arquivos; veja abaixo),
+`/codex` passa um comando direto ao Codex (veja "Comando direto ao Codex"),
 `/editor` abre a resposta pelo Edivox, `/sobre` fala os créditos,
 `/sair` ou Esc encerra.
 
@@ -103,9 +105,15 @@ caminho, a escolha é direta.
 Antes de trocar, o programa pede confirmação com S ou N, porque **os arquivos
 que o Codex ler são enviados ao serviço da OpenAI**. Escolha a pasta do
 projeto, nunca uma pasta com dados pessoais. A escolha vale só até fechar o
-programa, e a conversa recomeça a cada troca de pasta. Por padrão o Codex
-continua em modo somente leitura: ele lê, mas não altera nada. Para deixá-lo
-mexer nos arquivos, use o modo agente.
+programa. Por padrão o Codex continua em modo somente leitura: ele lê, mas não
+altera nada. Para deixá-lo mexer nos arquivos, use o modo agente.
+
+Cada pasta de trabalho tem a sua própria conversa, guardada em
+`%APPDATA%\CodexVox\conversas`. Ao voltar a uma pasta, mesmo depois de fechar o
+programa, o Codex continua de onde parou, e o programa avisa. `/nova` recomeça
+só a conversa da pasta em uso. O modo agente tem uma conversa separada em cada
+pasta, porque o Codex mantém a permissão com que a conversa nasceu (só leitura
+ou escrita).
 
 ## Modo agente
 
@@ -138,6 +146,34 @@ o acesso total ao computador nunca é usado, e a rede costuma ficar bloqueada
 nesse nível. Um pedido leva no máximo 30 minutos. Não ligue o modo agente em
 pastas com dados sensíveis.
 
+## Comando direto ao Codex
+
+Para quem conhece a linha de comando do Codex: `/codex` seguido dos argumentos
+faz o mesmo que digitar `codex` e os argumentos no prompt de comando, e o
+programa mostra e fala o resultado. A palavra `codex` no começo é opcional.
+Exemplos:
+
+    /codex --version
+    /codex login status
+    /codex exec --help
+    /codex --help
+
+O comando roda na pasta de trabalho, sem teclado: o que pedir uma resposta
+interativa falha em vez de travar, então comandos que abrem a tela do Codex não
+servem aqui. Esc cancela, e o tempo máximo é de 5 minutos. Não há shell: `&`,
+`|` e `>` são só argumentos, e as aspas agrupam palavras. No Windows, escreva os
+caminhos com a barra invertida normal e, se tiverem espaços, entre aspas.
+
+A saída aparece na tela, sem as cores do terminal, e é falada. Se passar de 12
+linhas, ela também é gravada no `resposta.txt`, para ler no Edivox com
+`/editor` (isso substitui a última resposta guardada).
+
+Opções que tiram ou afrouxam a proteção do Codex, como `--yolo`,
+`--dangerously-bypass-approvals-and-sandbox`, `--full-auto` e
+`danger-full-access` ou `workspace-write` em `-c` e `--sandbox`, pedem
+confirmação com S. Fora do modo agente, o que o Codex alterar por aqui **não tem
+cópia de segurança nem `/desfazer`**, e o que ele ler vai para a OpenAI.
+
 ## Sons e falas gravadas
 
 O programa toca um som ao abrir (`abertura`) e outro ao fechar (`fim`). Além
@@ -151,18 +187,15 @@ extensão no código. Nenhum é obrigatório: o que faltar é falado pelo
 sintetizador, como antes. Falas com conteúdo variável, como as respostas do
 Codex e as mensagens de erro, nunca são gravadas.
 
-Para ver os nomes dos arquivos e o texto de cada um:
-
-    CodexVox.exe --falas
-
-Cada linha é `nome.wav: texto`. Grave o texto, salve com aquele nome e coloque
-na pasta `sons`. Se mudar o texto de uma fala no código, regrave o arquivo.
+Os nomes dos arquivos e o texto de cada fala estão na tabela `FALAS`, no
+`codexvox.py`: o arquivo é `nome.wav`, com o nome da esquerda. Grave o texto,
+salve com aquele nome e coloque na pasta `sons`. Se mudar o texto de uma fala no código, regrave o arquivo.
 Uma tecla pressionada durante uma fala gravada a interrompe e fica para a
 leitura seguinte (padrão do Dosvox); durante a abertura e o fim, a tecla é
 descartada.
 
 O som usa o `sv.toca`, que depende do `som.py` (módulo do
-sv, em LGPL-3.0, incluído na pasta do projeto). Ele precisa ficar junto do `sv.py`.
+sv, em LGPL-3.0, incluído nesta pasta). Ele precisa ficar junto do `sv.py`.
 
 ## Segurança e privacidade
 
@@ -177,7 +210,7 @@ pessoais sensíveis nem senhas.
 ## Testar sem o Codex
 
     python codexvox.py --demo # interface com respostas de mentira
-    python -m unittest discover -s tests -v # 228 testes, com um "Codex
+    python -m unittest discover -s tests -v # 261 testes, com um "Codex
     falso" e um "sv" de mentira
 
 Sem o módulo `sv` o programa usa o console comum, então roda em qualquer
@@ -199,7 +232,8 @@ Esc para cancelar) ou, no prompt de comando, `codex login`
 
 
 Se algo falhar, o programa fala o motivo (sem login, Codex ausente, tempo
-esgotado). A conversa fica em `%APPDATA%\CodexVox\conversa.id`.
+esgotado). As conversas ficam em `%APPDATA%\CodexVox\conversas`, um arquivo `.id`
+por pasta de trabalho (`codexvox.id` quando não há pasta).
 
 ## Problemas comuns
 
