@@ -210,7 +210,7 @@ pessoais sensíveis nem senhas.
 ## Testar sem o Codex
 
     python codexvox.py --demo # interface com respostas de mentira
-    python -m unittest discover -s tests -v # 261 testes, com um "Codex
+    python -m unittest discover -s tests -v # 264 testes, com um "Codex
     falso" e um "sv" de mentira
 
 Sem o módulo `sv` o programa usa o console comum, então roda em qualquer

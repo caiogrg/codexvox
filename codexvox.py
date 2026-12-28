@@ -203,12 +203,18 @@ def nome_tecla(lida) -> str:
         if mesma_tecla(lida, constante):
             return nome
     return "outra"
+def nova_linha() -> None:
+    # a edição do sv (sv.le com edita=True) não leva o cursor para a linha de baixo ao terminar
+    if sv:
+        sv.escreve("", mudo=True)
 def le_pergunta(aviso: str) -> tuple[str, str]:
     # texto digitado e a tecla que terminou a leitura (sv.le com edita=True devolve as duas)
     escreve(aviso)
     if not sv:
         return input() or "", "enter"
     texto, lida = sv.le(edita=True, tamanho=TAMANHO_PERGUNTA)
+    if texto:
+        nova_linha()  # sem isso a próxima mensagem escreve por cima do que foi digitado e deixa sobras no fim da linha
     nome = nome_tecla(lida)
     if nome == "outra":  # fica no log para sabermos o valor real das teclas que o sv devolve
         registra("tecla que terminou a leitura: %r" % (lida,))
@@ -287,7 +293,7 @@ def le_pasta(preferidas: list[tuple[str, str]]) -> tuple[str, str] | None:
             atual = (0 if passo > 0 else len(itens) - 1) if atual is None else (atual + passo) % len(itens)
             texto = itens[atual][1]
             if sv:
-                sv.escreve("", mudo=True)  # a edição deixa o cursor no começo do campo: sem a quebra de linha o nome escreve por cima dele
+                nova_linha()  # a edição deixa o cursor no começo do campo: sem a quebra de linha o nome escreve por cima dele
             escreve(itens[atual][0])
         elif nome == "enter":
             texto = texto.strip().strip('"')
